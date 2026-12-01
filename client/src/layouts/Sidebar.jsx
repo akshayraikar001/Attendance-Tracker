@@ -102,6 +102,7 @@ export default function Sidebar({
             [CalendarDays, "Calendar"],
             [Users, "Employees"],
             [ChartNoAxesCombined, "Reports"],
+            [CheckCheck, "Comp-off"],
             [MessageCircle, "WhatsApp"],
             ...(user.role === "Admin"
               ? [

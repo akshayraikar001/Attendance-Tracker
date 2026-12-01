@@ -541,6 +541,54 @@ try {
       (e) => e.status === 409,
     );
   }
+  // Real database coverage for derived credits and persisted half-day redemption.
+  const person = await query(
+    "INSERT INTO employees (name,department,role) VALUES ('Comp-off test','Test','Staff')",
+  );
+  const employeeId = person.insertId;
+  await query(
+    "INSERT INTO holidays (date,name) VALUES ('2025-01-01','Comp-off test holiday') ON DUPLICATE KEY UPDATE active=1",
+  );
+  await query(
+    "INSERT INTO attendance (employeeId,date,mode,status,rules) VALUES (?,'2025-01-01','manual','Present','{}')",
+    [employeeId],
+  );
+  await assert.rejects(
+    () =>
+      call(
+        "POST",
+        "/api/leave/:id/approve",
+        {
+          employeeId,
+          kind: "Comp off",
+          from: "2025-01-02",
+          to: "2025-01-03",
+        },
+        manual.id,
+      ),
+    /Insufficient/,
+  );
+  await call(
+    "POST",
+    "/api/leave/:id/approve",
+    {
+      employeeId,
+      kind: "Half comp off",
+      from: "2025-01-02",
+      to: "2025-01-02",
+    },
+    manual.id,
+  );
+  const [compOff] = await query(
+    "SELECT status,workedMinutes FROM attendance WHERE employeeId=? AND date='2025-01-02'",
+    [employeeId],
+  );
+  assert.equal(compOff.status, "Half comp off");
+  assert.equal(compOff.workedMinutes, null);
+  assert.deepEqual(
+    (await call("GET", "/api/leave")).compOffBalances[employeeId],
+    { earned: 0, used: 0, available: 0 },
+  );
   await call("PUT", "/api/leave/config", { enabled: false });
   const count = (await query("SELECT * FROM leave_requests")).length;
   messages.push(msg("after-pause", "Leave tomorrow", 5, t + 10));

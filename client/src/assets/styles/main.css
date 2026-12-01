@@ -5622,14 +5622,14 @@ textarea {
   }
 }
 
-/* Monthly average visibility is independent on screen and paper. */
+/* Keep time detail on screen; print and Save as PDF show attendance status. */
 @media screen {
   .average-screen-hidden {
     display: none !important;
   }
 }
 @media print {
-  .average-print-hidden {
+  .print-hide-time {
     display: none !important;
   }
 }
@@ -5781,4 +5781,516 @@ textarea {
   .whatsapp-entry-editor .form-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* Keep the optional report column control sized to its label, not a full field. */
+.monthly-report-filters {
+  align-items: flex-end;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.monthly-report .attended-column-toggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-end;
+  flex: 0 0 auto;
+  gap: 8px;
+  width: auto;
+  min-height: 40px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.monthly-report .attended-column-toggle input {
+  appearance: none;
+  position: relative;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--muted);
+  box-shadow: none;
+  cursor: pointer;
+}
+.monthly-report .attended-column-toggle input::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+}
+.monthly-report .attended-column-toggle input:checked {
+  background: var(--green);
+}
+.monthly-report .attended-column-toggle input:checked::before {
+  transform: translateX(12px);
+}
+.monthly-report .attended-column-toggle input:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+}
+.comp-off-module {
+  display: grid;
+  gap: 18px;
+  padding: clamp(16px, 2vw, 28px);
+}
+.comp-off-module > h3 {
+  margin-top: 6px;
+}
+.comp-off-module .comp-off-filters {
+  justify-content: start;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 0;
+}
+.comp-off-filters label {
+  flex: 1 1 190px;
+  min-width: 0;
+  max-width: 320px;
+}
+.comp-off-module .table-scroll {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border, #d8e1dc);
+  border-radius: 10px;
+}
+.comp-off-module table {
+  min-width: 560px;
+}
+.comp-off-module .comp-off-history table {
+  min-width: 920px;
+}
+.comp-off-module th,
+.comp-off-module td {
+  padding: 12px 16px;
+  vertical-align: middle;
+}
+.comp-off-module td:first-child,
+.comp-off-module th:first-child {
+  padding-left: 18px;
+}
+.comp-off-module td:last-child,
+.comp-off-module th:last-child {
+  padding-right: 18px;
+}
+.comp-off-decision {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.comp-off-module .comp-off-empty,
+.comp-off-module .comp-off-pending {
+  margin-top: -10px;
+  color: var(--muted, #798172);
+}
+.comp-off-module .comp-off-entry-form {
+  display: grid;
+  gap: 18px;
+  padding: clamp(16px, 2vw, 24px);
+  border: 1px solid var(--border, #d8e1dc);
+  border-radius: 12px;
+}
+.comp-off-entry-form .form-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 16px;
+}
+.comp-off-entry-form .comp-off-reason {
+  grid-column: 1 / -1;
+}
+.comp-off-entry-form .primary {
+  justify-self: start;
+  margin: 0;
+}
+.comp-off-settings {
+  display: grid;
+  gap: 20px;
+  padding: clamp(16px, 2vw, 28px);
+}
+.comp-off-settings .form-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+@media (max-width: 600px) {
+  .comp-off-module {
+    gap: 14px;
+  }
+  .comp-off-filters label {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .comp-off-module th,
+  .comp-off-module td {
+    padding: 10px 14px;
+  }
+}
+.month-cell.comp-off-earned button { box-shadow: inset 0 0 0 2px #fff; }
+.daily-report tr.comp-off-earned td,
+.employee-report tr.comp-off-earned td { background: rgba(139, 92, 246, .08); }
+.month-table .month-total small { display: block; font-size: 11px; line-height: 1.3; white-space: nowrap; }
+
+/* Print uses its own paper layout, independent of the interactive report grids. */
+.print-sheet { display: none; }
+.print-template-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.print-template-picker select {
+  width: auto;
+  margin: 0;
+}
+@media print {
+  @page { size: A4 portrait; margin: 14mm; }
+  .daily-report > :not(.print-sheet),
+  .monthly-report > :not(.print-sheet),
+  .employee-report > :not(.print-sheet) { display: none !important; }
+  .daily-report,
+  .monthly-report,
+  .employee-report {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  .print-sheet {
+    display: block !important;
+    color: #25312b !important;
+    background: #fff !important;
+    font: 10pt/1.4 "DM Sans", Arial, sans-serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .print-sheet * { box-sizing: border-box; }
+  .print-sheet-header {
+    padding: 0 0 13px;
+    margin-bottom: 16px;
+    border-bottom: 2px solid #256b52;
+  }
+  .print-sheet-kicker {
+    display: block;
+    color: #256b52 !important;
+    font-size: 8pt;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+  }
+  .print-sheet-header h1 {
+    margin: 4px 0 2px;
+    color: #1c3528 !important;
+    font-size: 20pt;
+    line-height: 1.2;
+  }
+  .print-sheet-header p {
+    color: #52615a !important;
+    background: none !important;
+    font-size: 9pt;
+  }
+  .print-status-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    white-space: normal;
+  }
+  .print-status-table col:first-child { width: 45%; }
+  .print-status-table col:nth-child(2) { width: 35%; }
+  .print-status-table col:last-child { width: 20%; }
+  .print-status-table thead { display: table-header-group; }
+  .print-status-table th {
+    color: #52615a !important;
+    background: #edf4ef !important;
+    font-size: 9pt !important;
+    font-weight: 700;
+    border: 0;
+  }
+  .print-status-table th,
+  .print-status-table td {
+    padding: 8px 10px !important;
+    text-align: left;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+  }
+  .print-status-table td {
+    color: #25312b !important;
+    background: #fff !important;
+    font-size: 10pt !important;
+    border-bottom: 1px solid #e2e9e4;
+  }
+  .print-status-table tr { break-inside: avoid; }
+  .print-status {
+    display: inline-block;
+    padding: 2px 8px;
+    border: 1px solid #cbd8ce;
+    border-radius: 99px;
+    color: #25312b !important;
+    background: #f5f8f5 !important;
+    font-size: 9pt;
+    white-space: nowrap;
+  }
+  .print-status-present { border-color: #80b89a; }
+  .print-status-absent { border-color: #de9b9b; }
+  .print-status-half-day { border-color: #d8b970; }
+  .print-status-holiday { border-color: #aab2b8; }
+  .print-empty { padding: 18px 0; color: #69766d; }
+  .print-month-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 12px;
+    margin-bottom: 17px;
+    color: #52615a;
+    font-size: 8pt;
+  }
+  .print-month-legend b { color: #1c3528 !important; }
+  .print-credit-key { color: #6d43b0 !important; }
+  .print-month-person {
+    margin: 0 0 18px;
+    padding: 11px 12px 12px;
+    border: 1px solid #d9e4dc;
+    border-radius: 8px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .print-month-person-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+  .print-month-person-header h2 {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: #1c3528 !important;
+    font-size: 11pt;
+    line-height: 1.3;
+  }
+  .print-month-person-header span { color: #69766d !important; font-size: 8pt; }
+  .print-month-counts {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 3px 10px;
+    max-width: 65%;
+    min-width: 0;
+    text-align: right;
+  }
+  .print-month-counts span { white-space: nowrap; }
+  .print-month-counts b { color: #1c3528 !important; }
+  .print-month-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .print-month-day {
+    position: relative;
+    min-width: 0;
+    min-height: 35px;
+    padding: 4px 6px;
+    border: 1px solid #dce5df;
+    border-radius: 4px;
+    background: #fafcfb !important;
+  }
+  .print-month-day > span { display: block; color: #637168 !important; font-size: 7pt; }
+  .print-month-day small { font-size: 7pt; }
+  .print-month-day > b { display: block; color: #24352b !important; font-size: 10pt; line-height: 1.1; }
+  .print-month-day em {
+    position: absolute;
+    right: 4px;
+    bottom: 3px;
+    color: #6d43b0 !important;
+    font-size: 7pt;
+    font-style: normal;
+    font-weight: 700;
+  }
+  .print-month-day.print-month-credit { border: 1.5px solid #8b5cf6; }
+  .print-month-day.print-status-present { background: #f0f8f2 !important; }
+  .print-month-day.print-status-absent { background: #fff4f3 !important; }
+  .print-month-day.print-status-half-day { background: #fff9eb !important; }
+  .print-month-day.print-status-holiday { background: #f5f6f8 !important; }
+}
+
+@media print {
+  @page monthly-grid { size: A4 landscape; margin: 8mm; }
+  .print-month-grid-sheet { page: monthly-grid; font-size: 7pt; }
+  .print-month-grid-sheet .print-sheet-header {
+    margin-bottom: 5mm;
+    padding-bottom: 2mm;
+  }
+  .print-month-grid-sheet .print-sheet-header h1 { font-size: 16pt; }
+  .print-month-grid-sheet .print-sheet-header p { margin: 0; font-size: 7pt; }
+  .print-month-grid-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2mm 4mm;
+    margin-bottom: 4mm;
+    color: #52615a !important;
+    font-size: 6.5pt;
+  }
+  .print-month-grid-legend b {
+    display: inline-block;
+    min-width: 4mm;
+    padding: 0.3mm 0.7mm;
+    border: 0.2mm solid #cbd8ce;
+    border-radius: 1mm;
+    color: #1c3528 !important;
+    text-align: center;
+  }
+  .print-month-grid-legend .print-status-present b { background: #c5e9d0 !important; }
+  .print-month-grid-legend .print-status-absent b { background: #f5c8c5 !important; }
+  .print-month-grid-legend .print-status-half-day b { background: #f8dfa0 !important; }
+  .print-month-grid-legend .print-status-holiday b { background: #d4dce7 !important; }
+  .print-month-grid-legend .print-status-attended b { background: #c7dcf5 !important; }
+  .print-month-grid-legend .print-status-in-progress b { background: #cde8ee !important; }
+  .print-month-grid-legend .print-status-comp-off b,
+  .print-month-grid-legend .print-status-half-comp-off b { background: #e1cef4 !important; }
+  .print-full-calendar-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    white-space: normal;
+  }
+  .print-full-calendar-table thead { display: table-header-group; }
+  .print-full-calendar-table tr { break-inside: avoid; }
+  .print-full-calendar-table th,
+  .print-full-calendar-table td {
+    padding: 1.5mm 0.35mm !important;
+    border: 0.2mm solid #dce5df;
+    color: #25312b !important;
+    font-size: 6.5pt !important;
+    line-height: 1.15;
+    text-align: center;
+    vertical-align: middle;
+    overflow: hidden;
+  }
+  .print-full-calendar-table thead th {
+    background: #edf4ef !important;
+    color: #256b52 !important;
+    font-weight: 700;
+  }
+  .print-full-calendar-table thead th b,
+  .print-full-calendar-table thead th small { display: block; }
+  .print-full-calendar-table thead th small { font-size: 5pt; }
+  .print-full-calendar-table thead th.print-full-calendar-holiday { background: #e7e3f1 !important; }
+  .print-full-calendar-table .print-full-calendar-name {
+    padding-left: 1.3mm !important;
+    padding-right: 1mm !important;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .print-full-calendar-table tbody th.print-full-calendar-name {
+    background: #f8faf9 !important;
+    font-weight: 700;
+  }
+  .print-full-calendar-table tbody th small {
+    display: block;
+    color: #69766d !important;
+    font-size: 5pt;
+    font-weight: 400;
+  }
+  .print-full-calendar-table .print-full-calendar-total { background: #f8faf9 !important; font-weight: 700; }
+  .print-full-calendar-table .print-full-calendar-credit { outline: 1.5px solid #8b5cf6; outline-offset: -2px; }
+  .print-full-calendar-table .print-status-present { background: #c5e9d0 !important; }
+  .print-full-calendar-table .print-status-absent { background: #f5c8c5 !important; }
+  .print-full-calendar-table .print-status-half-day { background: #f8dfa0 !important; }
+  .print-full-calendar-table .print-status-holiday { background: #d4dce7 !important; }
+  .print-full-calendar-table .print-status-attended { background: #c7dcf5 !important; }
+  .print-full-calendar-table .print-status-in-progress { background: #cde8ee !important; }
+  .print-full-calendar-table .print-status-comp-off,
+  .print-full-calendar-table .print-status-half-comp-off { background: #e1cef4 !important; }
+  .print-calendar-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-bottom: 18px;
+    color: #52615a !important;
+    font-size: 8pt;
+  }
+  .print-calendar-legend b { color: #1c3528 !important; }
+  .print-calendar-week { margin: 0 0 19px; }
+  .print-calendar-week h2,
+  .print-calendar-totals h2 {
+    margin: 0 0 7px;
+    color: #1c3528 !important;
+    font-size: 10pt;
+    break-after: avoid;
+  }
+  .print-calendar-table,
+  .print-calendar-totals-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    white-space: normal;
+  }
+  .print-calendar-table col.print-calendar-name-col { width: 25%; }
+  .print-calendar-table col:not(.print-calendar-name-col) { width: 10.714%; }
+  .print-calendar-table thead,
+  .print-calendar-totals-table thead { display: table-header-group; }
+  .print-calendar-table th,
+  .print-calendar-table td,
+  .print-calendar-totals-table th,
+  .print-calendar-totals-table td {
+    padding: 6px 7px !important;
+    border: 1px solid #d9e4dc;
+    color: #25312b !important;
+    font-size: 8pt !important;
+    text-align: center;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+  }
+  .print-calendar-table thead th,
+  .print-calendar-totals-table thead th {
+    background: #edf4ef !important;
+    color: #256b52 !important;
+    font-weight: 700;
+  }
+  .print-calendar-table thead th strong,
+  .print-calendar-table thead th span { display: block; }
+  .print-calendar-table thead th strong { font-size: 10pt; }
+  .print-calendar-table tbody th,
+  .print-calendar-totals-table tbody th {
+    text-align: left;
+    font-weight: 700;
+    background: #f8faf9 !important;
+  }
+  .print-calendar-table tbody th small {
+    display: block;
+    color: #69766d !important;
+    font-size: 7pt;
+    font-weight: 400;
+  }
+  .print-calendar-table tr,
+  .print-calendar-totals-table tr { break-inside: avoid; }
+  .print-calendar-cell b { display: block; font-size: 9pt; }
+  .print-calendar-cell small {
+    display: block;
+    color: #6d43b0 !important;
+    font-size: 7pt;
+    font-weight: 700;
+  }
+  .print-calendar-cell.print-calendar-credit {
+    outline: 1.5px solid #8b5cf6;
+    outline-offset: -2px;
+  }
+  .print-calendar-cell.print-status-present { background: #f0f8f2 !important; }
+  .print-calendar-cell.print-status-absent { background: #fff4f3 !important; }
+  .print-calendar-cell.print-status-half-day { background: #fff9eb !important; }
+  .print-calendar-cell.print-status-holiday { background: #f5f6f8 !important; }
+  .print-calendar-empty { background: #f8faf9 !important; }
+  .print-calendar-totals { margin-top: 20px; }
+  .print-calendar-totals-table th:first-child { width: 25%; }
 }

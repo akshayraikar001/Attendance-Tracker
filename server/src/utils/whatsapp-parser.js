@@ -58,7 +58,7 @@ export function senderIdentity(message) {
   }
   return null;
 }
-export function parseAttendanceMessage(text, timestamp, timeZone) {
+export function parseAttendanceMessage(text, timestamp, timeZone, config = {}) {
   text = withoutMentions(text);
   if (!/^(?:(?:clock|check)[ -]?)?(?:in|out)(?:\s*time)?\b/i.test(text.trim()))
     return null;
@@ -84,12 +84,16 @@ export function parseAttendanceMessage(text, timestamp, timeZone) {
     if (hour >= 1 && hour <= 8)
       time = `${String(hour + 12).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
   }
-  const hour = Number(time.slice(0, 2));
+  const start = config.attendanceWindowStart ?? "09:00";
+  const end = config.attendanceWindowEnd ?? "20:00";
   if (
+    config.attendanceWindowEnabled !== false &&
     explicit &&
     !/[ap]m$/i.test(explicit) &&
-    (hour < 9 || hour > 20 || (hour === 20 && time.slice(3) !== "00"))
+    (time < start || time > end)
   )
-    return { reason: "Time must be between 09:00 AM and 08:00 PM." };
+    return {
+      reason: `Time must be between ${start} and ${end}. Use AM/PM for a time outside this window.`,
+    };
   return { action: match[1].toLowerCase(), date: base.date, time };
 }

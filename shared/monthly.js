@@ -1,5 +1,6 @@
 import { holidayAdjustedRecords } from "./calendar.js";
 import { monthDates, holidayForDate } from "./calendar.js";
+import { isHolidayWork } from "./comp-off.js";
 export const reportStatuses = [
   "Present",
   "Absent",
@@ -8,6 +9,8 @@ export const reportStatuses = [
   "In progress",
   "Holiday",
   "Unmarked",
+  "Comp off",
+  "Half comp off",
 ];
 function halfDayThreshold(
   record,
@@ -48,6 +51,7 @@ export function monthlyData({
   halfDayHours = 4,
   employeeRules = {},
   groupRules = {},
+  compOffCredits = [],
 }) {
   records = holidayAdjustedRecords(records, holidays, weeklyOffDays);
   const dates = monthDates(month);
@@ -65,7 +69,13 @@ export function monthlyData({
     .filter(
       (e) =>
         (e.status === "Active" ||
-          relevant.some((r) => r.employeeId === e.id)) &&
+          relevant.some((r) => r.employeeId === e.id) ||
+          compOffCredits.some(
+            (c) =>
+              c.employeeId === e.id &&
+              c.date.startsWith(month + "-") &&
+              (c.presentCredit || c.halfDayCredit),
+          )) &&
         (department === "All groups" || department === e.department),
     )
     .map((employee) => {
@@ -76,15 +86,36 @@ export function monthlyData({
           date,
           employeeId: employee.id,
           status: entry?.status ?? (holiday ? "Holiday" : "Unmarked"),
+          holidayWork: isHolidayWork(entry, holidays, weeklyOffDays),
           workedMinutes: entry?.workedMinutes ?? null,
+          extraPresent:
+            compOffCredits.find(
+              (c) => c.employeeId === employee.id && c.date === date,
+            )?.extraPresent || 0,
+          compOffPresent: compOffCredits.find(
+            (c) => c.employeeId === employee.id && c.date === date,
+          )?.presentCredit || 0,
+          compOffHalfDay: compOffCredits.find(
+            (c) => c.employeeId === employee.id && c.date === date,
+          )?.halfDayCredit || 0,
         };
       });
       const counts = Object.fromEntries(
         reportStatuses.map((status) => [
           status,
-          entries.filter((r) => r.status === status).length,
+          entries.filter((r) => r.status === status && !r.holidayWork).length,
         ]),
       );
+      const extraPresent = compOffCredits
+        .filter(
+          (c) => c.employeeId === employee.id && c.date.startsWith(month + "-"),
+        )
+        .reduce((sum, c) => sum + c.extraPresent, 0);
+      const compOffPresent = entries.reduce(
+        (sum, entry) => sum + entry.compOffPresent + entry.compOffHalfDay * 0.5,
+        0,
+      );
+      counts.Present += compOffPresent;
       const totalMinutes = entries.reduce(
         (n, r) => n + (r.workedMinutes ?? 0),
         0,
@@ -126,6 +157,9 @@ export function monthlyData({
         ...employee,
         entries,
         counts,
+        extraPresent,
+        compOffPresent,
+        compOffHalfDay: entries.reduce((n, r) => n + r.compOffHalfDay, 0),
         totalMinutes,
         averageMinutes: workingDays
           ? (averageTotal + halfDayExtra) / workingDays

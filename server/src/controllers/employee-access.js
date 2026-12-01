@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { attendanceNotes } from "../../../shared/attendance-notes.js";
 import { holidayDateSchema } from "../services/rules.js";
+import { compOffCredits, compOffBalance } from "../../../shared/comp-off.js";
 const fail = (message, status = 400) =>
   Object.assign(new Error(message), { status });
 const timestamp = z
@@ -51,9 +52,45 @@ export function registerEmployeeAccess({
         typeof settings.rules === "string"
           ? JSON.parse(settings.rules)
           : settings.rules;
+      const holidays = await query(
+        "SELECT date,name FROM holidays WHERE active=1",
+      );
+      const records = await query(
+        "SELECT employeeId,date,status,inTime,outTime,workedMinutes,rules FROM attendance WHERE employeeId=?",
+        [req.user.employeeId],
+      );
+      const entries = await query(
+        "SELECT employeeId,date,kind,units,note FROM comp_off_entries WHERE employeeId=?",
+        [req.user.employeeId],
+      );
+      const decisions = await query(
+        "SELECT employeeId,date,state FROM comp_off_decisions WHERE employeeId=?",
+        [req.user.employeeId],
+      );
+      const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: rules.attendanceTimeZone || "Asia/Kolkata",
+      }).format(new Date());
+      const credits = compOffCredits(
+        records,
+        entries,
+        [employee],
+        rules,
+        holidays,
+        rules.weeklyOffDays ?? [0],
+        today,
+        decisions,
+      );
       res.json({
         employee,
-        holidays: await query("SELECT date,name FROM holidays WHERE active=1"),
+        holidays,
+        compOffCredits: credits,
+        compOffBalance: compOffBalance(
+          records,
+          holidays,
+          rules.weeklyOffDays ?? [0],
+          today,
+          credits,
+        ),
         weeklyOffDays: rules.weeklyOffDays ?? [0],
         timeFormat: rules.timeFormat,
       });

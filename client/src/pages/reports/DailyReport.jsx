@@ -5,6 +5,7 @@ import { holidayForDate } from "../../../../shared/calendar.js";
 import { downloadAttendanceWorkbook } from "../../utils/exportWorkbook.js";
 import React, { useState } from "react";
 import { Download, Printer } from "lucide-react";
+import PrintStatusSheet from "./PrintStatusSheet.jsx";
 export default function DailyReport({
   employees,
   records,
@@ -12,6 +13,7 @@ export default function DailyReport({
   setDate,
   holidays = [],
   weeklyOffDays = [0],
+  compOffCredits = [],
 }) {
   const clock = useTimeFormatter();
   const [group, setGroup] = useState("All groups");
@@ -32,13 +34,22 @@ export default function DailyReport({
       status:
         daily.find((r) => r.employeeId === e.id)?.status ??
         (holiday ? "Holiday" : "Unmarked"),
+      extraPresent:
+        compOffCredits.find((c) => c.employeeId === e.id && c.date === date)
+          ?.extraPresent || 0,
+      compOffPresent: compOffCredits.find((c) => c.employeeId === e.id && c.date === date)
+        ?.presentCredit || 0,
+      compOffHalfDay: compOffCredits.find((c) => c.employeeId === e.id && c.date === date)
+        ?.halfDayCredit || 0,
     }));
   if (sort !== "default") {
     const [field, direction] = sort.split("-");
     const minutes = (row) => {
       if (!row[field]) return null;
       const [hours, mins] = row[field].split(":").map(Number);
-      return hours * 60 + mins + (field === "outTime" && row.overnight ? 1440 : 0);
+      return (
+        hours * 60 + mins + (field === "outTime" && row.overnight ? 1440 : 0)
+      );
     };
     rows.sort((a, b) => {
       const left = minutes(a);
@@ -55,6 +66,7 @@ export default function DailyReport({
     "Out time",
     "Total hours",
     "Status",
+    "Comp-off earned",
     "Notes",
   ];
   const values = (r) => [
@@ -65,6 +77,7 @@ export default function DailyReport({
       ? "—"
       : `${Math.floor(r.workedMinutes / 60)}h ${r.workedMinutes % 60}m`,
     r.status,
+    r.compOffPresent || r.compOffHalfDay ? `+${r.compOffPresent + r.compOffHalfDay * 0.5} day` : "—",
     r.notes || "—",
   ];
   async function download() {
@@ -83,6 +96,13 @@ export default function DailyReport({
   }
   return (
     <section className="card daily-report">
+      <PrintStatusSheet
+        title="Daily attendance"
+        subtitle={`${date} · ${group} · ${rows.length} employees${holiday ? ` · ${holiday.name}` : ""}`}
+        firstColumn="Employee"
+        firstValue={(row) => row.name}
+        rows={rows.map((row) => ({ ...row, date }))}
+      />
       <div className="card-heading">
         <div>
           <h2>Daily report · {date}</h2>
@@ -140,15 +160,15 @@ export default function DailyReport({
           <thead>
             <tr>
               {fields.map((f) => (
-                <th key={f}>{f}</th>
+                <th key={f} className={["In time", "Out time", "Total hours", "Notes"].includes(f) ? "print-hide-time" : undefined}>{f}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.employeeId}>
+              <tr key={r.employeeId} className={r.compOffPresent || r.compOffHalfDay ? "comp-off-earned" : ""}>
                 {values(r).map((v, i) => (
-                  <td key={i}>
+                  <td key={i} className={[1, 2, 3, 6].includes(i) ? "print-hide-time" : undefined}>
                     {i === 4 ? (
                       <span
                         className={

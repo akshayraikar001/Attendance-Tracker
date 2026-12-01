@@ -304,6 +304,11 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
         const resumeAttendance = data.enabled && !old.enabled;
         const preserveProgress =
           sameSource &&
+          (old.attendanceWindowEnabled ?? true) ===
+            data.attendanceWindowEnabled &&
+          (old.attendanceWindowStart ?? "09:00") ===
+            data.attendanceWindowStart &&
+          (old.attendanceWindowEnd ?? "20:00") === data.attendanceWindowEnd &&
           history.since === old.since &&
           (old.autoApprove ?? false) === data.autoApprove &&
           (old.autoOverwrite ?? false) === data.autoOverwrite;

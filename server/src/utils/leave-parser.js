@@ -48,9 +48,20 @@ export function parseLeaveMessage(text, timestamp, timeZone) {
     )
     .replace(/(\d)(?:st|nd|rd|th)\b/g, "$1")
     .replace(/half[ -]?day/g, "half day");
-  if (!/\bleave\b|\bhalf day\b/.test(normalized)) return null;
+  const compOff = /\b(?:comp[ -]?off|compensatory (?:off|leave))\b/.test(
+    normalized,
+  );
+  const halfDay =
+    /\bhalf day\b/.test(normalized) || (compOff && /\bhalf\b/.test(normalized));
+  if (!compOff && !/\bleave\b|\bhalf day\b/.test(normalized)) return null;
   const result = {
-    kind: /\bhalf day\b/.test(normalized) ? "Half day" : "Absent",
+    kind: compOff
+      ? halfDay
+        ? "Half comp off"
+        : "Comp off"
+      : halfDay
+        ? "Half day"
+        : "Absent",
     from: null,
     to: null,
     reason: "",

@@ -58,6 +58,22 @@ await query(
 await query(
   `CREATE TABLE IF NOT EXISTS attendance (id INT AUTO_INCREMENT PRIMARY KEY,employeeId INT NOT NULL,date DATE NOT NULL,mode VARCHAR(10) NOT NULL,inTime VARCHAR(5),outTime VARCHAR(5),overnight BOOLEAN NOT NULL DEFAULT 0,status VARCHAR(16) NOT NULL,workedMinutes INT,lateMinutes INT,earlyMinutes INT,overtimeMinutes INT,notes TEXT,rules JSON NOT NULL,updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,UNIQUE KEY employee_date(employeeId,date),FOREIGN KEY(employeeId) REFERENCES employees(id))`,
 );
+await query(`CREATE TABLE IF NOT EXISTS comp_off_entries (
+ id INT AUTO_INCREMENT PRIMARY KEY, employeeId INT NOT NULL, date DATE NOT NULL,
+ units DECIMAL(4,1) NOT NULL, note VARCHAR(500) NOT NULL DEFAULT '',
+ updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ UNIQUE KEY employee_date(employeeId,date), FOREIGN KEY(employeeId) REFERENCES employees(id)
+)`);
+const [compOffKind] = await query(
+  "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='comp_off_entries' AND COLUMN_NAME='kind'",
+);
+if (!compOffKind)
+  await query("ALTER TABLE comp_off_entries ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'Present'");
+await query(`CREATE TABLE IF NOT EXISTS comp_off_decisions (
+ employeeId INT NOT NULL, date DATE NOT NULL, state VARCHAR(16) NOT NULL,
+ decidedBy INT NOT NULL, decidedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(employeeId,date), FOREIGN KEY(employeeId) REFERENCES employees(id)
+)`);
 await query(
   `CREATE TABLE IF NOT EXISTS audit (id INT AUTO_INCREMENT PRIMARY KEY,action VARCHAR(100) NOT NULL,entity VARCHAR(30) NOT NULL,entityId INT,details JSON NOT NULL,createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`,
 );

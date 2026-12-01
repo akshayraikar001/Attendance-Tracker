@@ -15,7 +15,7 @@
     "db:setup": "node server/src/database/setup.js",
     "db:local": "bash scripts/local-db.sh",
     "format": "prettier --write client/src server/src server/test tests shared",
-    "test:ui": "node tests/ui/ui-test.mjs && npm run test:attendance:ui && node tests/ui/report-bulk-ui-test.mjs",
+    "test:ui": "node tests/ui/ui-test.mjs && npm run test:attendance:ui && node tests/ui/report-bulk-ui-test.mjs && node tests/ui/comp-off-ui-test.mjs",
     "test:attendance:ui": "node tests/ui/attendance-editor-test.mjs",
     "test:export": "node tests/integration/export-test.mjs",
     "test:holidays": "node tests/integration/holiday-test.mjs",

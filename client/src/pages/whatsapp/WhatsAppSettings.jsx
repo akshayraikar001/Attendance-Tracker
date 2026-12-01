@@ -148,6 +148,7 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
       event.text,
       Number(event.timestamp),
       zone,
+      state.config,
     );
     const saved =
       typeof event.correction === "string"
@@ -633,6 +634,52 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
           />{" "}
           Allow auto-approval to replace existing times
         </label>
+        <fieldset>
+          <legend>Times without AM/PM</legend>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={draft.attendanceWindowEnabled ?? true}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  attendanceWindowEnabled: e.target.checked,
+                })
+              }
+            />
+            Restrict times to the allowed window
+          </label>
+          <div className="form-grid">
+            <label>
+              Earliest allowed time
+              <input
+                type="time"
+                required
+                value={draft.attendanceWindowStart ?? "09:00"}
+                onChange={(e) =>
+                  setDraft({ ...draft, attendanceWindowStart: e.target.value })
+                }
+              />
+            </label>
+            <label>
+              Latest allowed time
+              <input
+                type="time"
+                required
+                value={draft.attendanceWindowEnd ?? "20:00"}
+                onChange={(e) =>
+                  setDraft({ ...draft, attendanceWindowEnd: e.target.value })
+                }
+              />
+            </label>
+          </div>
+          <p>
+            Applies to IN/OUT messages with a time but no AM/PM. Hours 1–8 mean
+            afternoon/evening; use 24-hour time (for example OUT 21:00) for
+            later times. Explicit AM/PM and messages without a time are
+            unaffected.
+          </p>
+        </fieldset>
         <button className="primary" disabled={busy}>
           Save WhatsApp settings
         </button>

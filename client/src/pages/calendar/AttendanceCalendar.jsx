@@ -17,6 +17,8 @@ const statuses = [
   ["In progress", "IP"],
   ["Holiday", "H"],
   ["Unmarked", "—"],
+  ["Comp off", "CO"],
+  ["Half comp off", "½CO"],
 ];
 const tone = (status) => "cal-" + status.toLowerCase().replaceAll(" ", "-");
 
@@ -103,6 +105,8 @@ export default function AttendanceCalendar({
     "Attended",
     "Absent",
     "In progress",
+    "Comp off",
+    "Half comp off",
     holiday ? "Holiday" : "Unmarked",
   ].map((status) => [
     status,

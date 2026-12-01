@@ -30,6 +30,7 @@ import useTheme from "../../hooks/useTheme.js";
 import { today, fmt, initials, shortDate } from "../../utils/display.js";
 import { formatTime } from "../../../../shared/time.js";
 import { addDays, holidayForDate } from "../../../../shared/calendar.js";
+import { isHolidayWork } from "../../../../shared/comp-off.js";
 import { downloadAttendanceWorkbook } from "../../utils/exportWorkbook.js";
 const navigation = [
   ["Dashboard", LayoutDashboard],
@@ -153,7 +154,12 @@ export default function EmployeeWorkspace({ user, onLogout }) {
     employee = profile?.employee;
   const selected = records
     .filter((r) => r.date.startsWith(month))
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map((r) => ({
+      ...r,
+      compOffPresent: profile?.compOffCredits?.find((c) => c.date === r.date)?.presentCredit || 0,
+      compOffHalfDay: profile?.compOffCredits?.find((c) => c.date === r.date)?.halfDayCredit || 0,
+    }));
   const visible = selected.filter(
     (r) => filter === "All statuses" || r.status === filter,
   );
@@ -164,7 +170,11 @@ export default function EmployeeWorkspace({ user, onLogout }) {
       ? "Holiday"
       : "Unmarked");
   const sum = (field) => selected.reduce((n, r) => n + (r[field] || 0), 0);
-  const present = selected.filter((r) => r.status === "Present").length;
+  const compOffPresent = (profile?.compOffCredits || [])
+    .filter((c) => c.date.startsWith(month))
+    .reduce((n, c) => n + c.presentCredit + c.halfDayCredit * 0.5, 0);
+  const present = selected.filter((r) => r.status === "Present" &&
+    !isHolidayWork(r, profile?.holidays, profile?.weeklyOffDays)).length + compOffPresent;
   const monthLabel = new Date(month + "-01T12:00:00").toLocaleDateString(
     "en-US",
     { month: "long", year: "numeric" },
@@ -176,10 +186,14 @@ export default function EmployeeWorkspace({ user, onLogout }) {
     "Absent",
     "In progress",
     "Holiday",
+    "Comp off",
+    "Half comp off",
   ]
     .map((status) => ({
       status,
-      count: selected.filter((r) => r.status === status).length,
+      count: selected.filter((r) => r.status === status &&
+        !isHolidayWork(r, profile?.holidays, profile?.weeklyOffDays)).length +
+        (status === "Present" ? compOffPresent : 0),
     }))
     .filter((g) => g.count);
   const week = Array.from({ length: 7 }, (_, i) => {
@@ -206,6 +220,7 @@ export default function EmployeeWorkspace({ user, onLogout }) {
               <th>In time</th>
               <th>Out time</th>
               <th>Worked</th>
+              <th>Comp-off earned</th>
               {page !== "Reports" && <th>Late</th>}
               <th>Overtime</th>
               <th>Notes</th>
@@ -213,7 +228,7 @@ export default function EmployeeWorkspace({ user, onLogout }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id || r.date}>
+              <tr key={r.id || r.date} className={r.compOffPresent || r.compOffHalfDay ? "comp-off-earned" : ""}>
                 <td>{shortDate(r.date)}</td>
                 <td>
                   <Status value={r.status} />
@@ -226,6 +241,7 @@ export default function EmployeeWorkspace({ user, onLogout }) {
                 <td>
                   <WorkedTime entry={r} />
                 </td>
+                <td>{r.compOffPresent || r.compOffHalfDay ? `+${r.compOffPresent + r.compOffHalfDay * 0.5} day` : "—"}</td>
                 {page !== "Reports" && <td>{fmt(r.lateMinutes)}</td>}
                 <td>{fmt(r.overtimeMinutes)}</td>
                 <td className="attendance-note">{r.notes || "—"}</td>

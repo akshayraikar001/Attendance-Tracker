@@ -1,9 +1,12 @@
+import { compOffEarned } from "../../../../shared/comp-off.js";
 import { useTimeFormatter } from "../../components/common/TimeDisplay.jsx";
 import React, { useState } from "react";
 import { Download, Printer } from "lucide-react";
 import DateNavigator from "../../components/common/DateNavigator.jsx";
 import { monthlyData } from "../../../../shared/monthly.js";
 import { downloadMonthlyWorkbook } from "../../utils/exportWorkbook.js";
+import MonthlyCalendarPrint from "./MonthlyCalendarPrint.jsx";
+import MonthlyGridPrint from "./MonthlyGridPrint.jsx";
 const short = {
   Present: "P",
   Absent: "A",
@@ -12,6 +15,8 @@ const short = {
   "In progress": "IP",
   Holiday: "H",
   Unmarked: "—",
+  "Comp off": "CO",
+  "Half comp off": "½CO",
 };
 const hours = (n) => (n == null ? "" : `${Math.floor(n / 60)}h ${n % 60}m`);
 export default function MonthlyReport({
@@ -21,12 +26,15 @@ export default function MonthlyReport({
   rules,
   onEdit,
   onBulkAttendance,
+  compOffCredits = [],
 }) {
   const clock = useTimeFormatter();
   const [month, setMonth] = useState(
       new Date().toLocaleDateString("en-CA").slice(0, 7),
     ),
     [group, setGroup] = useState("All groups"),
+    [showAttended, setShowAttended] = useState(false),
+    [printTemplate, setPrintTemplate] = useState("compact"),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const report = monthlyData({
@@ -42,15 +50,18 @@ export default function MonthlyReport({
     halfDayHours: rules.halfDayHours,
     employeeRules: rules.employeeRules,
     groupRules: rules.groupRules,
+    compOffCredits,
   });
-  const printAverage =
-    rules.printDailyWorkingAverage ?? rules.showDailyWorkingAverage ?? true;
-  const averageClass = `${report.showDailyWorkingAverage ? "" : "average-screen-hidden"} ${printAverage ? "" : "average-print-hidden"}`;
+  const compOffPresentTotal = report.people.reduce((sum, person) => sum + person.compOffPresent, 0);
+  const averageClass = report.showDailyWorkingAverage ? "print-hide-time" : "average-screen-hidden print-hide-time";
   async function download(statusOnly = false) {
     setBusy(true);
     setError("");
     try {
-      await downloadMonthlyWorkbook(report, month, { statusOnly });
+      await downloadMonthlyWorkbook(report, month, {
+        statusOnly,
+        showAttended,
+      });
     } catch {
       setError("Could not export the monthly report. Please try again.");
     } finally {
@@ -59,6 +70,39 @@ export default function MonthlyReport({
   }
   return (
     <section className="card monthly-report">
+      {printTemplate === "weekly" ? <MonthlyCalendarPrint report={report} month={month} showAttended={showAttended} /> : printTemplate === "calendar" ? <MonthlyGridPrint report={report} month={month} showAttended={showAttended} /> : <div className="print-sheet print-monthly" aria-label="Monthly attendance print view">
+        <header className="print-sheet-header">
+          <span className="print-sheet-kicker">Dayline · Attendance</span>
+          <h1>Monthly attendance</h1>
+          <p>{month} · {group} · {report.people.length} employees</p>
+        </header>
+        <div className="print-month-legend">
+          {Object.entries(short).map(([status, abbr]) => <span key={status}><b>{abbr}</b> {status}</span>)}
+          <span className="print-credit-key">Purple outline = Comp-off earned</span>
+        </div>
+        {report.people.map((person) => <article className="print-month-person" key={person.id}>
+          <div className="print-month-person-header">
+            <div><h2>{person.name}</h2><span>{person.department}</span></div>
+            <div className="print-month-counts">
+              <span>Present <b>{person.counts.Present - person.compOffPresent}</b>{person.compOffPresent ? ` + ${person.compOffPresent} = ${person.counts.Present}` : ""}</span>
+              <span>Absent <b>{person.counts.Absent}</b></span>
+              <span>Half day <b>{person.counts["Half day"]}</b></span>
+              {showAttended && <span>Attended <b>{person.counts.Attended}</b></span>}
+            </div>
+          </div>
+          <div className="print-month-grid">
+            {person.entries.map((entry) => <div
+              key={entry.date}
+              className={`print-month-day print-status-${entry.status.toLowerCase().replaceAll(" ", "-")}${entry.compOffPresent || entry.compOffHalfDay ? " print-month-credit" : ""}`}
+            >
+              <span>{Number(entry.date.slice(-2))} <small>{report.days.find((day) => day.date === entry.date)?.weekday}</small></span>
+              <b>{short[entry.status] || entry.status}</b>
+              {(entry.compOffPresent || entry.compOffHalfDay) ? <em>+{entry.compOffPresent + entry.compOffHalfDay * 0.5}</em> : null}
+            </div>)}
+          </div>
+        </article>)}
+        {!report.people.length && <div className="print-empty">No employees for this selection</div>}
+      </div>}
       <div className="card-heading">
         <div>
           <h2>Monthly attendance · {month}</h2>
@@ -80,13 +124,21 @@ export default function MonthlyReport({
           >
             <Download size={16} /> Export P / A / H only
           </button>
+          <label className="print-template-picker">
+            Print template
+            <select value={printTemplate} onChange={(e) => setPrintTemplate(e.target.value)}>
+              <option value="compact">Compact</option>
+              <option value="weekly">Weekly</option>
+              <option value="calendar">Calendar</option>
+            </select>
+          </label>
           <button className="button" onClick={() => window.print()}>
             <Printer size={16} />
             Print
           </button>
         </div>
       </div>
-      <div className="table-toolbar">
+      <div className="table-toolbar monthly-report-filters">
         <DateNavigator
           label="Report month"
           type="month"
@@ -102,15 +154,31 @@ export default function MonthlyReport({
             ))}
           </select>
         </label>
+        <label className="attended-column-toggle" title="Show Attended column">
+          <input
+            type="checkbox"
+            aria-label="Show Attended column"
+            checked={showAttended}
+            onChange={(e) => setShowAttended(e.target.checked)}
+          />
+          <span>Attended</span>
+        </label>
       </div>
       <div className="monthly-summary">
-        {["Present", "Absent", "Half day"].map((s) => (
+        {[
+          "Present",
+          "Absent",
+          "Half day",
+          ...(showAttended ? ["Attended"] : []),
+        ].map((status) => (
           <div
-            key={s}
-            className={"month-summary " + s.toLowerCase().replace(" ", "-")}
+            key={status}
+            className={
+              "month-summary " + status.toLowerCase().replace(" ", "-")
+            }
           >
-            <strong>{report.totals[s]}</strong>
-            <span>{s} days</span>
+            <strong>{report.totals[status] - (status === "Present" ? compOffPresentTotal : 0)}</strong>
+            <span>{status} days{status === "Present" && compOffPresentTotal ? ` ${compOffPresentTotal > 0 ? "+" : ""}${compOffPresentTotal}=${report.totals.Present}` : null}</span>
           </div>
         ))}
       </div>
@@ -144,17 +212,28 @@ export default function MonthlyReport({
                   <small>{day.weekday}</small>
                 </th>
               ))}
-              <th className="month-status-total present" title="Present days">
+              <th
+                className="month-status-total present"
+                title="Recorded Present days plus comp-off credit"
+              >
                 P
               </th>
               <th className="month-status-total absent" title="Absent days">
                 A
               </th>
-              <th className="month-status-total half-day" title="Half days">
+              <th className="month-status-total half-day" title="Recorded Half days">
                 ½
               </th>
-              <th>Total hours</th>
-              {(report.showDailyWorkingAverage || printAverage) && (
+              {showAttended && (
+                <th
+                  className="month-status-total attended"
+                  title="Records with Attended status"
+                >
+                  Attended
+                </th>
+              )}
+              <th className="print-hide-time">Total hours</th>
+              {report.showDailyWorkingAverage && (
                 <th
                   className={averageClass}
                   title={
@@ -182,6 +261,7 @@ export default function MonthlyReport({
                     key={entry.date}
                     className={
                       "month-cell " +
+                      (entry.compOffPresent || entry.compOffHalfDay ? "comp-off-earned " : "") +
                       entry.status.toLowerCase().replace(" ", "-")
                     }
                   >
@@ -190,8 +270,22 @@ export default function MonthlyReport({
                       aria-label={`${person.name}, ${entry.date}, ${entry.status}${entry.workedMinutes != null ? ", " + hours(entry.workedMinutes) : ""}`}
                       title={
                         entry.status +
+                        (compOffEarned(
+                          entry,
+                          holidays,
+                          rules.weeklyOffDays ?? [0],
+                          new Date().toLocaleDateString("en-CA"),
+                        )
+                          ? ` · Comp-off earned: ${compOffEarned(entry, holidays, rules.weeklyOffDays ?? [0])} day(s)`
+                          : "") +
                         (entry.inTime
                           ? ` · ${clock(entry.inTime)}–${entry.outTime ? clock(entry.outTime) : "open"}`
+                          : "") +
+                        (entry.extraPresent
+                          ? ` · Approved long-hours Present: +${entry.extraPresent}`
+                          : "") +
+                        (entry.compOffPresent || entry.compOffHalfDay
+                          ? ` · Comp-off balance: +${entry.compOffPresent + entry.compOffHalfDay * 0.5} day(s)`
                           : "")
                       }
                       onClick={() =>
@@ -200,13 +294,14 @@ export default function MonthlyReport({
                     >
                       <strong>{short[entry.status]}</strong>
                       {entry.workedMinutes != null && (
-                        <small>{hours(entry.workedMinutes)}</small>
+                        <small className="print-hide-time">{hours(entry.workedMinutes)}</small>
                       )}
                     </button>
                   </td>
                 ))}
                 <td className="month-total month-status-total present">
-                  {person.counts.Present}
+                  {person.counts.Present - person.compOffPresent}
+                  {person.compOffPresent ? <small title="Comp-off Present credit">{person.compOffPresent > 0 ? "+" : ""}{person.compOffPresent}={person.counts.Present}</small> : null}
                 </td>
                 <td className="month-total month-status-total absent">
                   {person.counts.Absent}
@@ -214,8 +309,13 @@ export default function MonthlyReport({
                 <td className="month-total month-status-total half-day">
                   {person.counts["Half day"]}
                 </td>
-                <td>{hours(person.totalMinutes)}</td>
-                {(report.showDailyWorkingAverage || printAverage) && (
+                {showAttended && (
+                  <td className="month-total month-status-total attended">
+                    {person.counts.Attended}
+                  </td>
+                )}
+                <td className="print-hide-time">{hours(person.totalMinutes)}</td>
+                {report.showDailyWorkingAverage && (
                   <td className={averageClass}>
                     {person.averageMinutes == null
                       ? "—"

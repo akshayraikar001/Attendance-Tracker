@@ -27,6 +27,9 @@ const calls = [];
 let reloaded = 0,
   opened = 0;
 const state = {
+  compOffBalances: { 1: { earned: 1.5, used: 0.5, available: 1 } },
+  compOffCurrentMonth: "2026-10",
+  compOffBalancesByMonth: { "2026-10": { 1: { earned: 1.5, used: 0.5, available: 1 } } },
   enabled: false,
   groupName: "Insight - Attendance",
   timeZone: "Asia/Kolkata",
@@ -68,7 +71,11 @@ const api = async (path, body, method) => {
     state.total = 0;
     return { ok: true, days: 3 };
   }
-  if (path.endsWith("/reject") || path.endsWith("/reviewed") || path.endsWith("/pending")) {
+  if (
+    path.endsWith("/reject") ||
+    path.endsWith("/reviewed") ||
+    path.endsWith("/pending")
+  ) {
     state.requests = [];
     state.total = 0;
     return { ok: true };
@@ -126,6 +133,9 @@ try {
     ),
   );
   fireEvent.click(screen.getByRole("button", { name: "Review request" }));
+  assert.ok(screen.getByRole("option", { name: "Comp-off · 1 day" }));
+  assert.ok(screen.getByRole("option", { name: "Comp-off · ½ day" }));
+  assert.ok(screen.getByText(/Comp-off in 2026-10: 1 day/));
   assert.equal(screen.getByLabelText("From date").value, "2026-10-08");
   assert.equal(screen.getByLabelText("To date").value, "2026-10-10");
   assert.equal(
@@ -203,10 +213,21 @@ try {
   assert.equal(reloaded, 1);
   assert.equal(calls.filter((c) => c.path.endsWith("/reviewed")).length, 1);
   cleanup();
-  state.requests = [{ id: "c".repeat(64), senderName: "Manually entered", timestamp: 1791280800, text: "Leave today", kind: "Absent", state: "reviewed" }];
+  state.requests = [
+    {
+      id: "c".repeat(64),
+      senderName: "Manually entered",
+      timestamp: 1791280800,
+      text: "Leave today",
+      kind: "Absent",
+      state: "reviewed",
+    },
+  ];
   state.total = 1;
   render(React.createElement(Component, props));
-  const restore = await screen.findByRole("button", { name: "Move to pending" });
+  const restore = await screen.findByRole("button", {
+    name: "Move to pending",
+  });
   assert.equal(restore.disabled, false);
   fireEvent.click(restore);
   await screen.findByText("Moved to pending. Attendance has not changed.");

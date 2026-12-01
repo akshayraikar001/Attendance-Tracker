@@ -1,3 +1,10 @@
+import {
+  compOffBalance,
+  compOffCredits,
+  compOffUsed,
+  validateCompOff,
+} from "../../../shared/comp-off.js";
+import { holidayForDate } from "../../../shared/calendar.js";
 import { z } from "zod";
 import { leaveDates, parseLeaveMessage } from "../utils/leave-parser.js";
 import { resolveRules } from "../services/rules.js";
@@ -51,7 +58,56 @@ export function registerLeave({
           " ORDER BY r.timestamp DESC,r.id LIMIT 100 OFFSET ?",
         [...args, offset],
       );
+      const [settings] = await query("SELECT rules FROM settings WHERE id=1");
+      const rules = parse(settings.rules);
+      const holidays = await query(
+        "SELECT date,name FROM holidays WHERE active=1",
+      );
+      const attendance = await query(
+        "SELECT employeeId,date,status,inTime,outTime,workedMinutes,rules FROM attendance",
+      );
+      const entries = await query(
+        "SELECT employeeId,date,kind,units,note FROM comp_off_entries",
+      );
+      const decisions = await query("SELECT employeeId,date,state FROM comp_off_decisions");
+      const employees = await query("SELECT id,department FROM employees");
+      const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: rules.attendanceTimeZone || cfg.timeZone || "Asia/Kolkata",
+      }).format(new Date());
+      const credits = compOffCredits(
+        attendance,
+        entries,
+        employees,
+        rules,
+        holidays,
+        rules.weeklyOffDays ?? [0],
+        today,
+        decisions,
+      );
+      const compOffBalances = Object.fromEntries(
+        employees.map(({ id }) => [
+          id,
+          compOffBalance(
+            attendance.filter((r) => r.employeeId === id),
+            holidays,
+            rules.weeklyOffDays ?? [0],
+            today,
+            credits.filter((c) => c.employeeId === id),
+          ),
+        ]),
+      );
+      const months = new Set([today.slice(0, 7), ...credits.map((c) => c.date.slice(0, 7))]);
+      const compOffBalancesByMonth = Object.fromEntries([...months].map((month) => [
+        month,
+        Object.fromEntries(employees.map(({ id }) => [id,
+          compOffBalance([], holidays, rules.weeklyOffDays ?? [0], today,
+            credits.filter((c) => c.employeeId === id), month),
+        ])),
+      ]));
       res.json({
+        compOffBalances,
+        compOffBalancesByMonth,
+        compOffCurrentMonth: today.slice(0, 7),
         enabled: cfg.leaveEnabled === true,
         groupName: cfg.groupName,
         timeZone: cfg.timeZone,
@@ -138,7 +194,7 @@ export function registerLeave({
   );
   const decision = z.object({
     employeeId: z.number().int().positive(),
-    kind: z.enum(["Absent", "Half day"]),
+    kind: z.enum(["Absent", "Half day", "Comp off", "Half comp off"]),
     from: z.string(),
     to: z.string(),
     overwrite: z.boolean().default(false),
@@ -188,7 +244,58 @@ export function registerLeave({
           "SELECT * FROM attendance WHERE employeeId=? AND date BETWEEN ? AND ? FOR UPDATE",
           [data.employeeId, data.from, data.to],
         );
-        if (existing.length && !data.overwrite)
+        if (compOffUsed({ status: data.kind })) {
+          const rules = parse(settings[0].rules);
+          const [holidays] = await c.execute(
+            "SELECT date,name FROM holidays WHERE active=1",
+          );
+          dates = dates.filter(
+            (date) =>
+              !holidayForDate(date, holidays, rules.weeklyOffDays ?? [0]),
+          );
+          if (!dates.length)
+            throw fail("Select at least one working day for comp-off.");
+          const [attendance] = await c.execute(
+            "SELECT * FROM attendance WHERE employeeId=? FOR UPDATE",
+            [data.employeeId],
+          );
+          const [entries] = await c.execute(
+            "SELECT employeeId,date,kind,units,note FROM comp_off_entries WHERE employeeId=? FOR UPDATE",
+            [data.employeeId],
+          );
+          const [decisions] = await c.execute(
+            "SELECT employeeId,date,state FROM comp_off_decisions WHERE employeeId=? FOR UPDATE",
+            [data.employeeId],
+          );
+          const today = new Intl.DateTimeFormat("en-CA", {
+            timeZone:
+              rules.attendanceTimeZone || cfg.timeZone || "Asia/Kolkata",
+          }).format(new Date());
+          const credits = compOffCredits(
+            attendance,
+            entries,
+            employees,
+            rules,
+            holidays,
+            rules.weeklyOffDays ?? [0],
+            today,
+            decisions,
+          );
+          try {
+            validateCompOff(
+              attendance,
+              dates,
+              data.kind,
+              holidays,
+              rules.weeklyOffDays ?? [0],
+              today,
+              credits,
+            );
+          } catch (error) {
+            throw fail(error.message, 409);
+          }
+        }
+        if (existing.some((r) => dates.includes(r.date)) && !data.overwrite)
           throw fail(
             `Existing attendance on ${existing.map((r) => r.date).join(", ")}. Review it and explicitly allow replacement to approve.`,
             409,
@@ -205,9 +312,11 @@ export function registerLeave({
               data.employeeId,
               date,
               data.kind,
-              data.kind === "Half day"
-                ? "Half day approved via WhatsApp"
-                : "Leave approved via WhatsApp",
+              compOffUsed({ status: data.kind })
+                ? `${data.kind} approved via WhatsApp`
+                : data.kind === "Half day"
+                  ? "Half day approved via WhatsApp"
+                  : "Leave approved via WhatsApp",
               JSON.stringify(rules),
             ],
           );
@@ -299,7 +408,8 @@ export function registerLeave({
           "UPDATE leave_requests SET state='pending',decidedBy=NULL,decidedAt=NULL WHERE id=? AND state='reviewed' AND sessionId=? AND groupId=?",
           [id, cfg.sessionId, cfg.groupId],
         );
-        if (!result.affectedRows) throw fail("Reviewed request not found.", 409);
+        if (!result.affectedRows)
+          throw fail("Reviewed request not found.", 409);
         await audit(c, "WhatsApp leave restored to pending", "whatsapp", 1, {
           requestId: id,
           actorId: req.user.id,

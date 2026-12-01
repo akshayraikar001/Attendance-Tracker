@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import TimingSettings from "./TimingSettings.jsx";
+import CompOffSettings from "./CompOffSettings.jsx";
 import DateNavigator from "../../components/common/DateNavigator.jsx";
 import { weekdays } from "../../../../shared/calendar.js";
 function CatalogEditor({ kind, items, api, onReload }) {
@@ -301,21 +302,6 @@ export default function WorkspaceSettings({
         <label className="checkbox">
           <input
             type="checkbox"
-            checked={
-              rules.printDailyWorkingAverage ??
-              rules.showDailyWorkingAverage ??
-              true
-            }
-            disabled={saving}
-            onChange={(e) =>
-              onSave({ ...rules, printDailyWorkingAverage: e.target.checked })
-            }
-          />
-          Show daily working average in print
-        </label>
-        <label className="checkbox">
-          <input
-            type="checkbox"
             checked={rules.averageIncludeHalfDays ?? false}
             disabled={saving}
             onChange={(e) =>
@@ -356,7 +342,7 @@ export default function WorkspaceSettings({
         </p>
       </section>
       <div className="tabs">
-        {["Timings", "Departments", "Roles", "Holidays"].map((t) => (
+        {["Timings", "Comp-off", "Departments", "Roles", "Holidays"].map((t) => (
           <button
             key={t}
             className={tab === t ? "selected" : ""}
@@ -374,6 +360,9 @@ export default function WorkspaceSettings({
           onSave={onSave}
           saving={saving}
         />
+      ) : tab === "Comp-off" ? (
+        <CompOffSettings rules={rules} employees={employees}
+          departments={catalog.departments.map((d) => d.name)} />
       ) : tab === "Holidays" ? (
         <CalendarSettings
           rules={rules}

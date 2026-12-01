@@ -218,6 +218,13 @@ try {
     screen.getByRole("spinbutton", { name: "Auto-sync interval (minutes)" }),
     { target: { value: "2" } },
   );
+  assert.equal(screen.getByLabelText("Latest allowed time").value, "20:00");
+  fireEvent.change(screen.getByLabelText("Latest allowed time"), {
+    target: { value: "22:00" },
+  });
+  fireEvent.click(
+    screen.getByLabelText("Restrict times to the allowed window"),
+  );
   fireEvent.click(screen.getByLabelText("Enable automatic attendance"));
   fireEvent.submit(
     screen
@@ -227,6 +234,8 @@ try {
   await waitFor(() => assert.equal(state.config.enabled, true));
   assert.equal(state.config.timeZone, "Asia/Kolkata");
   assert.equal(state.config.groupId, "123@g.us");
+  assert.equal(state.config.attendanceWindowEnd, "22:00");
+  assert.equal(state.config.attendanceWindowEnabled, false);
   assert.equal(state.config.messagesPerSync, 400);
   assert.equal(state.config.syncIntervalMinutes, 2);
   await screen.findByText(/checked every 2 minute/);

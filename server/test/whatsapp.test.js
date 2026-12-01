@@ -276,3 +276,47 @@ test("WhatsApp calendar boundaries include entire yesterday across daylight savi
     );
   }
 });
+
+test("WhatsApp time window is configurable with backwards-compatible defaults", () => {
+  const parse = (text, config) =>
+    parseAttendanceMessage(text, at, "UTC", config);
+  assert.ok(parse("OUT 20:01").reason);
+  assert.equal(parse("OUT 20:00").time, "20:00");
+  const config = {
+    attendanceWindowStart: "00:30",
+    attendanceWindowEnd: "22:00",
+  };
+  assert.equal(parse("OUT 21:30", config).time, "21:30");
+  assert.equal(parse("IN 00:30", config).time, "00:30");
+  assert.ok(parse("OUT 22:01", config).reason);
+  assert.ok(parse("IN 00:29", config).reason);
+  assert.equal(
+    parse("OUT 23:00", { attendanceWindowEnabled: false }).time,
+    "23:00",
+  );
+  assert.equal(parse("OUT 10:30 PM", config).time, "22:30");
+  assert.equal(parse("OUT", config).time, parse("OUT").time);
+});
+
+test("WhatsApp settings validate and retain the time window", async () => {
+  const { configSchema } = await import("../src/services/whatsapp.js");
+  const base = { enabled: false, sessionId: "test", groupId: "" };
+  assert.equal(configSchema.parse(base).attendanceWindowEnd, "20:00");
+  assert.equal(
+    configSchema.parse({ ...base, attendanceWindowEnd: "23:00" })
+      .attendanceWindowEnd,
+    "23:00",
+  );
+  assert.equal(
+    configSchema.safeParse({ ...base, attendanceWindowEnd: "25:00" }).success,
+    false,
+  );
+  assert.equal(
+    configSchema.safeParse({
+      ...base,
+      attendanceWindowStart: "22:00",
+      attendanceWindowEnd: "20:00",
+    }).success,
+    false,
+  );
+});

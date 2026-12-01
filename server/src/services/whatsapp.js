@@ -61,6 +61,15 @@ export const configSchema = z
     groupId: z.string().max(160),
     groupName: z.string().max(200).default(""),
     timeZone: z.string().max(100).default(""),
+    attendanceWindowEnabled: z.boolean().default(true),
+    attendanceWindowStart: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+      .default("09:00"),
+    attendanceWindowEnd: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+      .default("20:00"),
     allowEditedMessages: z.boolean().default(false),
     autoApprove: z.boolean().default(false),
     autoOverwrite: z.boolean().default(false),
@@ -68,6 +77,12 @@ export const configSchema = z
     syncIntervalMinutes: z.number().int().min(1).max(1440).default(5),
   })
   .superRefine((c, ctx) => {
+    if (c.attendanceWindowStart > c.attendanceWindowEnd)
+      ctx.addIssue({
+        code: "custom",
+        message: "Earliest WhatsApp time must be at or before latest time.",
+        path: ["attendanceWindowEnd"],
+      });
     if (
       (c.enabled || c.leaveEnabled) &&
       (!c.groupId.endsWith("@g.us") || !c.timeZone)
@@ -181,6 +196,7 @@ export function createWhatsAppService({
           message.content,
           Number(previous?.timestamp || message.timestamp),
           cfg.timeZone,
+          cfg,
         );
       if (!parsed && !previous && !isEdited && !reviewOnly) return;
       if (changed) {
@@ -739,6 +755,7 @@ export function createWhatsAppService({
               message.content,
               Number(message.timestamp),
               cfg.timeZone,
+              cfg,
             );
             if (
               parsed?.action === "out" &&
@@ -805,6 +822,7 @@ export function createWhatsAppService({
                 m.content,
                 Number(m.timestamp),
                 cfg.timeZone,
+                cfg,
               )
             )
               continue;

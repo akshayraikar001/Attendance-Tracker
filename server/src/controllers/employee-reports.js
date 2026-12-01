@@ -3,6 +3,7 @@ import { z } from "zod";
 import { buildEmployeeReport } from "../services/employee-report.js";
 import { chateryRequest } from "../integrations/chatery.js";
 import { normalizePhone } from "../../../shared/phone.js";
+import { compOffCredits } from "../../../shared/comp-off.js";
 const selection = z.object({
   month: z
     .string()
@@ -76,6 +77,28 @@ export function registerEmployeeReports({
       "SELECT date,name FROM holidays WHERE active=1 AND date>=? AND date<=LAST_DAY(?)",
       [input.month + "-01", input.month + "-01"],
     );
+    const entries = await query(
+      "SELECT employeeId,date,kind,units,note FROM comp_off_entries WHERE employeeId=? AND date>=? AND date<LAST_DAY(?)+INTERVAL 1 DAY",
+      [employee.id, input.month + "-01", input.month + "-01"],
+    );
+    const decisions = await query(
+      "SELECT employeeId,date,state FROM comp_off_decisions WHERE employeeId=? AND date>=? AND date<LAST_DAY(?)+INTERVAL 1 DAY",
+      [employee.id, input.month + "-01", input.month + "-01"],
+    );
+    const rules = parse(setting.rules);
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: rules.attendanceTimeZone || "Asia/Kolkata",
+    }).format(new Date());
+    const credits = compOffCredits(
+      records,
+      entries,
+      [employee],
+      rules,
+      holidays,
+      rules.weeklyOffDays ?? [0],
+      today,
+      decisions,
+    );
     return {
       employee,
       file: await build({
@@ -83,7 +106,8 @@ export function registerEmployeeReports({
         employee,
         records,
         holidays,
-        rules: parse(setting.rules),
+        rules,
+        credits,
       }),
     };
   }

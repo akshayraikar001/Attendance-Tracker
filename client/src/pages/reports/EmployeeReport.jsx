@@ -3,14 +3,17 @@ import DateNavigator, {
   RangeNavigator,
 } from "../../components/common/DateNavigator.jsx";
 import { dateRange, holidayForDate } from "../../../../shared/calendar.js";
+import { isHolidayWork } from "../../../../shared/comp-off.js";
 import { useTimeFormatter } from "../../components/common/TimeDisplay.jsx";
 import { downloadAttendanceWorkbook } from "../../utils/exportWorkbook.js";
+import PrintStatusSheet from "./PrintStatusSheet.jsx";
 const hours = (n) => (n == null ? "—" : `${Math.floor(n / 60)}h ${n % 60}m`);
 export default function EmployeeReport({
   employees,
   records,
   rules,
   holidays,
+  compOffCredits = [],
 }) {
   const today = new Date().toLocaleDateString("en-CA");
   const [id, setId] = useState(""),
@@ -35,6 +38,16 @@ export default function EmployeeReport({
           (holidayForDate(date, holidays, rules.weeklyOffDays ?? [0])
             ? "Holiday"
             : "Unmarked"),
+        extraPresent:
+          compOffCredits.find(
+            (c) => c.employeeId === person.id && c.date === date,
+          )?.extraPresent || 0,
+        compOffPresent: compOffCredits.find(
+          (c) => c.employeeId === person.id && c.date === date,
+        )?.presentCredit || 0,
+        compOffHalfDay: compOffCredits.find(
+          (c) => c.employeeId === person.id && c.date === date,
+        )?.halfDayCredit || 0,
       }))
     : [];
   const sum = (k) => rows.reduce((n, r) => n + (r[k] || 0), 0);
@@ -54,6 +67,13 @@ export default function EmployeeReport({
   }
   return (
     <section className="card employee-report">
+      {person && <PrintStatusSheet
+        title={person.name}
+        subtitle={`Employee attendance · ${from} to ${to}`}
+        firstColumn="Date"
+        firstValue={(row) => row.date}
+        rows={rows}
+      />}
       <div className="card-heading">
         <div>
           <h2>Employee report</h2>
@@ -139,16 +159,24 @@ export default function EmployeeReport({
                 <b className={"badge " + s.toLowerCase().replace(" ", "-")}>
                   {s}
                 </b>
-                <strong>{rows.filter((r) => r.status === s).length}</strong>
+                <strong>
+                  {rows.filter((r) => r.status === s && !isHolidayWork(r, holidays, rules.weeklyOffDays ?? [0])).length}
+                </strong>
+                {s === "Present" && (sum("compOffPresent") || sum("compOffHalfDay")) ? (
+                  <small>{sum("compOffPresent") + sum("compOffHalfDay") * 0.5 > 0 ? "+" : ""}{sum("compOffPresent") + sum("compOffHalfDay") * 0.5}={rows.filter((r) => r.status === "Present" && !isHolidayWork(r, holidays, rules.weeklyOffDays ?? [0])).length + sum("compOffPresent") + sum("compOffHalfDay") * 0.5}</small>
+                ) : null}
               </div>
             ))}
           </div>
           <div className="employee-report-totals">
-            <span>
+            <span className="print-hide-time">
               Total hours <b>{hours(sum("workedMinutes"))}</b>
             </span>
-            <span>
+            <span className="print-hide-time">
               Overtime <b>{hours(sum("overtimeMinutes"))}</b>
+            </span>
+            <span>
+              Comp-off earned <b>{sum("compOffPresent") + sum("compOffHalfDay") * 0.5} days</b>
             </span>
           </div>
           <div className="table-scroll">
@@ -158,19 +186,20 @@ export default function EmployeeReport({
                   {[
                     "Date",
                     "Status",
+                    "Comp-off earned",
                     "In time",
                     "Out time",
                     "Hours",
                     "Overtime",
                     "Notes",
                   ].map((h) => (
-                    <th key={h}>{h}</th>
+                    <th key={h} className={["In time", "Out time", "Hours", "Overtime", "Notes"].includes(h) ? "print-hide-time" : undefined}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.date}>
+                  <tr key={r.date} className={r.compOffPresent || r.compOffHalfDay ? "comp-off-earned" : ""}>
                     <td>{r.date}</td>
                     <td>
                       <span
@@ -181,14 +210,15 @@ export default function EmployeeReport({
                         {r.status}
                       </span>
                     </td>
-                    <td>{clock(r.inTime)}</td>
-                    <td>
+                    <td>{r.compOffPresent || r.compOffHalfDay ? `+${r.compOffPresent + r.compOffHalfDay * 0.5} day` : "—"}</td>
+                    <td className="print-hide-time">{clock(r.inTime)}</td>
+                    <td className="print-hide-time">
                       {clock(r.outTime)}
                       {r.overnight ? " (+1 day)" : ""}
                     </td>
-                    <td>{hours(r.workedMinutes)}</td>
-                    <td>{hours(r.overtimeMinutes)}</td>
-                    <td className="report-notes">{r.notes || "—"}</td>
+                    <td className="print-hide-time">{hours(r.workedMinutes)}</td>
+                    <td className="print-hide-time">{hours(r.overtimeMinutes)}</td>
+                    <td className="report-notes print-hide-time">{r.notes || "—"}</td>
                   </tr>
                 ))}
               </tbody>

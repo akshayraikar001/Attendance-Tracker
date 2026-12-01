@@ -6,6 +6,7 @@ const pages = new Set([
   "Calendar",
   "Employees",
   "Reports",
+  "Comp-off",
   "WhatsApp attendance",
   "Leave Approval",
   "Settings",

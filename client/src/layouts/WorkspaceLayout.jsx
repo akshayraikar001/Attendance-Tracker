@@ -1,4 +1,5 @@
 import { holidayAdjustedRecords } from "../../../shared/calendar.js";
+import { isHolidayWork } from "../../../shared/comp-off.js";
 import SendEmployeeReport from "../pages/reports/SendEmployeeReport.jsx";
 import LocationTracking from "../pages/locations/LocationTracking.jsx";
 import TimeAway from "../pages/attendance/TimeAway.jsx";
@@ -10,6 +11,7 @@ import Sidebar from "./Sidebar.jsx";
 import api from "../services/api.js";
 import WorkedTime from "../components/common/WorkedTime.jsx";
 import LeaveApproval from "../pages/leave/LeaveApproval.jsx";
+import CompOff from "../pages/comp-off/CompOff.jsx";
 import { savedPage } from "../utils/navigation.js";
 import WhatsAppSettings from "../pages/whatsapp/WhatsAppSettings.jsx";
 import EmployeeReport from "../pages/reports/EmployeeReport.jsx";
@@ -70,6 +72,7 @@ export default function WorkspaceLayout({
     [employees, setEmployees] = useState([]),
     [savedRecords, setRecords] = useState([]),
     [holidays, setHolidays] = useState([]),
+    [compOffData, setCompOffData] = useState(null),
     [catalog, setCatalog] = useState({ departments: [], roles: [] }),
     [bulkOpen, setBulkOpen] = useState(false),
     [rules, setRules] = useState(defaultRules),
@@ -106,13 +109,15 @@ export default function WorkspaceLayout({
   }, [page]);
   async function load() {
     try {
-      const [e, a, r, holidays, catalog] = await Promise.all([
+      const [e, a, r, holidays, catalog, compOff] = await Promise.all([
         api("/employees"),
         api("/attendance"),
         api("/settings"),
         api("/holidays"),
         api("/catalog"),
+        api("/comp-off").catch((e) => ({ error: e.message })),
       ]);
+      setCompOffData(compOff);
       setHolidays(holidays);
       setCatalog(catalog);
       setEmployees(e);
@@ -146,6 +151,10 @@ export default function WorkspaceLayout({
     holidays,
     rules.weeklyOffDays ?? [0],
   );
+  const creditAt = (employeeId, day) =>
+    compOffData?.credits?.find(
+      (c) => c.employeeId === employeeId && c.date === day,
+    );
   const active = employees.filter((e) => e.status === "Active");
   const daily = records.filter((r) => r.date === date);
   const holiday = holidayForDate(date, holidays, rules.weeklyOffDays ?? [0]);
@@ -181,6 +190,8 @@ export default function WorkspaceLayout({
       status:
         daily.find((r) => r.employeeId === e.id)?.status ||
         (holiday ? "Holiday" : "Unmarked"),
+      compOffPresent: creditAt(e.id, date)?.presentCredit || 0,
+      compOffHalfDay: creditAt(e.id, date)?.halfDayCredit || 0,
     }))
     .filter(match)
     .filter(
@@ -201,7 +212,19 @@ export default function WorkspaceLayout({
         filter === "All statuses" ||
         r.status === filter ||
         (filter === "Late arrival" && r.lateMinutes > 0),
-    );
+    )
+    .map((r) => ({ ...r, compOffPresent: creditAt(r.employeeId, r.date)?.presentCredit || 0,
+      compOffHalfDay: creditAt(r.employeeId, r.date)?.halfDayCredit || 0 }));
+  const reportExtra = (employeeId) =>
+    (compOffData?.credits || [])
+      .filter(
+        (c) =>
+          c.employeeId === employeeId &&
+          (reportTab === "Attendance details"
+            ? c.date === date
+            : c.date >= from && c.date <= to),
+      )
+      .reduce((n, c) => n + c.presentCredit + c.halfDayCredit * 0.5, 0);
   async function exportExcel(data = report) {
     try {
       await downloadAttendanceWorkbook(data, {
@@ -329,6 +352,7 @@ export default function WorkspaceLayout({
               {reportMode && <th>Date</th>}
               <th>Department</th>
               <th>Status</th>
+              <th>Comp-off earned</th>
               <th>In time</th>
               <th>Out time</th>
               <th>Work hours</th>
@@ -348,13 +372,14 @@ export default function WorkspaceLayout({
           </thead>
           <tbody>
             {data.map((row) => (
-              <tr key={row.employeeId + "-" + (row.date || date)}>
+              <tr key={row.employeeId + "-" + (row.date || date)} className={row.compOffPresent || row.compOffHalfDay ? "comp-off-earned" : ""}>
                 <td>{person(row)}</td>
                 {reportMode && <td>{shortDate(row.date)}</td>}
                 <td>
                   <span className="department">{row.department}</span>
                 </td>
                 <td>{statusBadge(row.status)}</td>
+                <td>{row.compOffPresent || row.compOffHalfDay ? `+${row.compOffPresent + row.compOffHalfDay * 0.5} day` : "—"}</td>
                 <td>{formatTime(row.inTime, rules.timeFormat)}</td>
                 <td>
                   {formatTime(row.outTime, rules.timeFormat)}
@@ -470,7 +495,12 @@ export default function WorkspaceLayout({
               <div>
                 <div className="eyebrow">YOUR WORKDAY, AT A GLANCE</div>
                 <h1>
-                  {["User management", "My account", "Time away"].includes(page)
+                  {[
+                    "User management",
+                    "My account",
+                    "Time away",
+                    "Comp-off",
+                  ].includes(page)
                     ? page
                     : page === "Calendar"
                       ? "Attendance calendar"
@@ -678,6 +708,15 @@ export default function WorkspaceLayout({
                           (active.length
                             ? Math.round((present / active.length) * 100)
                             : 0) + "% of your team",
+                      },
+                      {
+                        title: "Comp-off Present",
+                        value: (compOffData?.credits || [])
+                          .filter((c) => c.date === date)
+                          .reduce((n, c) => n + c.presentCredit + c.halfDayCredit * 0.5, 0),
+                        icon: CheckCheck,
+                        color: "green",
+                        sub: "Comp-off credit today",
                       },
                       {
                         title: "Absent today",
@@ -938,6 +977,8 @@ export default function WorkspaceLayout({
                             "Absent",
                             "Half day",
                             "Attended",
+                            "Comp off",
+                            "Half comp off",
                             "Late arrival",
                             "Unmarked",
                             "Holiday",
@@ -957,6 +998,13 @@ export default function WorkspaceLayout({
             )}
             {page === "Location tracking" && user.role === "Admin" && (
               <LocationTracking admin />
+            )}
+            {page === "Comp-off" && (
+              <CompOff
+                data={compOffData}
+                onReload={load}
+                canManage={user.role === "Admin"}
+              />
             )}
             {page === "Time away" && user.role === "Admin" && (
               <TimeAway employees={employees} />
@@ -1049,6 +1097,7 @@ export default function WorkspaceLayout({
                 setDate={setDate}
                 holidays={holidays}
                 weeklyOffDays={rules.weeklyOffDays ?? [0]}
+                compOffCredits={compOffData?.credits || []}
               />
             )}
             {page === "Reports" &&
@@ -1060,6 +1109,7 @@ export default function WorkspaceLayout({
                 records={records}
                 holidays={holidays}
                 rules={rules}
+                compOffCredits={compOffData?.credits || []}
               />
             )}
             {page === "Reports" && reportTab === "Monthly report" && (
@@ -1068,6 +1118,7 @@ export default function WorkspaceLayout({
                 records={records}
                 holidays={holidays}
                 rules={rules}
+                compOffCredits={compOffData?.credits || []}
                 onEdit={openAttendance}
                 onBulkAttendance={() => setBulkOpen("attendance")}
               />
@@ -1114,7 +1165,16 @@ export default function WorkspaceLayout({
                   )}
                   <div className="stat-grid">
                     {[
-                      ["Recorded days", report.length],
+                      [
+                        "Attended days",
+                        report.filter((r) => r.status === "Attended").length,
+                      ],
+                      [
+                        "Comp-off Present",
+                        employees
+                          .filter(match)
+                          .reduce((n, e) => n + reportExtra(e.id), 0),
+                      ],
                       [
                         "Worked hours",
                         fmt(
@@ -1169,6 +1229,8 @@ export default function WorkspaceLayout({
                             "Absent",
                             "Half day",
                             "Attended",
+                            "Comp off",
+                            "Half comp off",
                             "Late arrival",
                           ].map((s) => (
                             <option key={s}>{s}</option>
@@ -1185,12 +1247,10 @@ export default function WorkspaceLayout({
                             <tr>
                               {[
                                 "Employee",
-                                "Recorded",
-                                "Present",
-                                "Half days",
                                 "Attended",
-                                "Absent",
-                                "In progress",
+                                "Present",
+                                "Comp-off P",
+                                "Comp-off ½",
                                 "Worked",
                                 "Overtime",
                               ].map((x) => (
@@ -1206,18 +1266,19 @@ export default function WorkspaceLayout({
                               return (
                                 <tr key={e.id}>
                                   <td>{person(e)}</td>
-                                  <td>{rs.length}</td>
-                                  {[
-                                    "Present",
-                                    "Half day",
-                                    "Attended",
-                                    "Absent",
-                                    "In progress",
-                                  ].map((s) => (
-                                    <td key={s}>
-                                      {rs.filter((r) => r.status === s).length}
-                                    </td>
-                                  ))}
+                                  <td>
+                                    {
+                                      rs.filter((r) => r.status === "Attended")
+                                        .length
+                                    }
+                                  </td>
+                                  <td>
+                                    {rs.filter((r) => r.status === "Present" && !isHolidayWork(r, holidays, rules.weeklyOffDays ?? [0]))
+                                      .length}
+                                    {reportExtra(e.id) ? <small>{reportExtra(e.id) > 0 ? "+" : ""}{reportExtra(e.id)}={rs.filter((r) => r.status === "Present" && !isHolidayWork(r, holidays, rules.weeklyOffDays ?? [0])).length + reportExtra(e.id)}</small> : null}
+                                  </td>
+                                  <td>{reportExtra(e.id)}</td>
+                                  <td>{(compOffData?.credits || []).filter((c) => c.employeeId === e.id && c.date >= from && c.date <= to).reduce((n, c) => n + c.halfDayCredit, 0)}</td>
                                   {["workedMinutes", "overtimeMinutes"].map(
                                     (s) => (
                                       <td key={s}>

@@ -90,14 +90,52 @@ export default function LeaveApproval({
       if (onReload) await onReload();
     });
   }
+  const reviewMonth = review?.from?.slice(0, 7) || state.compOffCurrentMonth;
+  const reviewBalance = state.compOffBalancesByMonth?.[reviewMonth]?.[review?.employeeId] ||
+    (reviewMonth === state.compOffCurrentMonth ? state.compOffBalances?.[review?.employeeId] : null) ||
+    { available: 0, earned: 0, used: 0 };
   return (
     <section className="card whatsapp-settings leave-approval">
       <h2>Leave Approval</h2>
       <p>
         Review WhatsApp leave and half-day requests. Approval is always manual.
         Full-day leave is recorded as <strong>Absent</strong>; half-day leave as{" "}
-        <strong>Half day</strong>.
+        <strong>Half day</strong>. Holiday work earns one matching Present or
+        Half day credit. Long-hours credit requires administrator approval.
+        Comp-off balances apply only within each month.
       </p>
+      <details>
+        <summary>Comp-off balances · {state.compOffCurrentMonth || "current month"}</summary>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Employee</th>
+                <th>Earned</th>
+                <th>Used / booked</th>
+                <th>Available</th>
+              </tr>
+            </thead>
+            <tbody>
+              {employees.map((employee) => {
+                const balance = state.compOffBalances?.[employee.id] || {
+                  earned: 0,
+                  used: 0,
+                  available: 0,
+                };
+                return (
+                  <tr key={employee.id}>
+                    <td>{employee.name}</td>
+                    <td>{balance.earned}</td>
+                    <td>{balance.used}</td>
+                    <td>{balance.available}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
       <label className="checkbox">
         <input
           type="checkbox"
@@ -213,7 +251,7 @@ export default function LeaveApproval({
             <blockquote>{withoutMentions(request.text) || "—"}</blockquote>
             <p>
               <strong>
-                {request.kind === "Absent" ? "Leave / Absent" : "Half day"}
+                {request.kind === "Absent" ? "Leave / Absent" : request.kind}
               </strong>{" "}
               ·{" "}
               {request.fromDate
@@ -295,6 +333,8 @@ export default function LeaveApproval({
                       >
                         <option value="Absent">Leave / Absent</option>
                         <option value="Half day">Half day</option>
+                        <option value="Comp off">Comp-off · 1 day</option>
+                        <option value="Half comp off">Comp-off · ½ day</option>
                       </select>
                     </label>
                     <label>
@@ -321,6 +361,13 @@ export default function LeaveApproval({
                       />
                     </label>
                   </div>
+                  {review.employeeId && (
+                    <p role="status">
+                      Comp-off in {reviewMonth}: {reviewBalance.available} day(s) available · {reviewBalance.earned}{" "}
+                      earned · {reviewBalance.used}{" "}
+                      used / booked
+                    </p>
+                  )}
                   <label className="checkbox">
                     <input
                       type="checkbox"

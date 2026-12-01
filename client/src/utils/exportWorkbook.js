@@ -30,12 +30,14 @@ export async function buildAttendanceWorkbook(
         ["Out time", "outTime", 20],
         ["Total hours", "workedMinutes", 18],
         ["Status", "status", 18],
+        ["Comp-off", "compOffPresent", 18],
       ]
     : [
         ["Date", "date", 16],
         ["Name", "name", 26],
         ["Department", "department", 24],
         ["Status", "status", 18],
+        ["Comp-off", "compOffPresent", 18],
         ["Entry method", "mode", 18],
         ["In time", "inTime", 16],
         ["Out time", "outTime", 20],
@@ -66,6 +68,7 @@ export async function buildAttendanceWorkbook(
   for (const entry of records) {
     const values = {
       ...entry,
+      compOffPresent: (entry.compOffPresent || 0) + (entry.compOffHalfDay || 0) * 0.5,
       notes: attendanceNotes(entry.notes),
       date: dateValue(entry.date),
       inTime: clockValue(entry.inTime),
@@ -88,6 +91,9 @@ export async function buildAttendanceWorkbook(
       values[key] = durationValue(entry[key]);
     const row = sheet.addRow(values);
     row.height = 26;
+    if (entry.compOffPresent || entry.compOffHalfDay) {
+      row.getCell("compOffPresent").fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF3E8FF" } };
+    }
     for (const [, key] of columns) {
       const cell = row.getCell(key);
       cell.font = { name: "Calibri", size: 12 };
@@ -111,6 +117,8 @@ export async function buildAttendanceWorkbook(
       bold: true,
       color: { argb: "FF" + fg },
     };
+    if (entry.compOffPresent || entry.compOffHalfDay)
+      status.border = Object.fromEntries(["top", "bottom", "left", "right"].map((side) => [side, { style: "thin", color: { argb: "FF8B5CF6" } }]));
   }
   sheet.getRow(1).height = 30;
   sheet.getRow(1).eachCell((cell) => {
@@ -170,7 +178,7 @@ export async function downloadAttendanceWorkbook(
 export async function buildMonthlyWorkbook(
   report,
   month,
-  { statusOnly = false } = {},
+  { statusOnly = false, showAttended = false } = {},
 ) {
   const { default: ExcelJS } = await import("exceljs");
   const book = new ExcelJS.Workbook();
@@ -186,8 +194,12 @@ export async function buildMonthlyWorkbook(
       width: 16,
     })),
     { header: "Present", key: "present", width: 12 },
+    { header: "Comp-off", key: "compOffPresent", width: 18 },
     { header: "Absent", key: "absent", width: 12 },
     { header: "Half day", key: "half", width: 12 },
+    ...(showAttended
+      ? [{ header: "Attended", key: "attended", width: 12 }]
+      : []),
     ...(!statusOnly
       ? [{ header: "Total hours", key: "total", width: 16 }]
       : []),
@@ -208,9 +220,11 @@ export async function buildMonthlyWorkbook(
     const row = sheet.addRow({
       name: person.name,
       department: person.department,
-      present: person.counts.Present,
+      present: person.counts.Present - person.compOffPresent,
+      compOffPresent: person.compOffPresent,
       absent: person.counts.Absent,
       half: person.counts["Half day"],
+      attended: person.counts.Attended,
       total: person.totalMinutes / 1440,
       average:
         person.averageMinutes == null ? null : person.averageMinutes / 1440,
@@ -252,6 +266,8 @@ export async function buildMonthlyWorkbook(
         pattern: "solid",
         fgColor: { argb: "FF" + bg },
       };
+      if (entry.compOffPresent || entry.compOffHalfDay)
+        cell.border = Object.fromEntries(["top", "bottom", "left", "right"].map((side) => [side, { style: "thin", color: { argb: "FF8B5CF6" } }]));
     }
   }
   sheet.getRow(1).eachCell((c) => {

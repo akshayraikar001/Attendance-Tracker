@@ -38,7 +38,7 @@ test("date and month navigation respects leap years and inclusive ranges", () =>
   });
   assert.equal(dateRange("2026-10-02", "2026-10-01").length, 0);
 });
-test("monthly report keeps holidays neutral while recorded Sunday attendance wins", () => {
+test("monthly report shows Sunday work without adding it to normal attendance", () => {
   const employees = [
     { id: 1, name: "One", status: "Active", department: "Development" },
     { id: 2, name: "Two", status: "Active", department: "Sales" },
@@ -62,7 +62,7 @@ test("monthly report keeps holidays neutral while recorded Sunday attendance win
   assert.equal(report.people[0].entries[3].status, "Present");
   assert.equal(report.people[1].entries[3].status, "Holiday");
   assert.equal(report.people[0].entries[4].status, "Unmarked");
-  assert.equal(report.totals.Present, 1);
+  assert.equal(report.totals.Present, 0);
   assert.equal(report.totals.Absent, 1);
   assert.equal(report.people[0].totalMinutes, 480);
   const filtered = monthlyData({

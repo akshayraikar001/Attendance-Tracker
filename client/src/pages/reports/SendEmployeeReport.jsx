@@ -5,7 +5,7 @@ import { today } from "../../utils/display.js";
 export default function SendEmployeeReport() {
   const [month, setMonth] = useState(today().slice(0, 7));
   const [format, setFormat] = useState("pdf"),
-    [detail, setDetail] = useState("detailed");
+    [detail, setDetail] = useState("simple");
   const [rows, setRows] = useState([]),
     [selected, setSelected] = useState([]);
   const [error, setError] = useState(""),
@@ -60,7 +60,7 @@ export default function SendEmployeeReport() {
     if (
       !targets.length ||
       !window.confirm(
-        `Send ${month} ${format.toUpperCase()} reports (${detail === "detailed" ? "with time & details" : "simple attendance"}) privately to these ${targets.length} employees?\n\n${targets.map((r) => `${r.name} — ${r.phone}`).join("\n")}${resend ? "\n\nPreviously attempted reports may be sent again." : ""}`,
+        `Send ${month} ${format.toUpperCase()} reports (${detail === "detailed" ? "with times" : "status only"}) privately to these ${targets.length} employees?\n\n${targets.map((r) => `${r.name} — ${r.phone}`).join("\n")}${resend ? "\n\nPreviously attempted reports may be sent again." : ""}`,
       )
     )
       return;
@@ -144,20 +144,18 @@ export default function SendEmployeeReport() {
         </label>
         <label>
           File format
-          <select value={format} onChange={(e) => setFormat(e.target.value)}>
+          <select value={format} onChange={(e) => { setFormat(e.target.value); setDetail("simple"); }}>
             <option value="pdf">PDF</option>
             <option value="xlsx">Excel</option>
           </select>
         </label>
-        <label>
+        {format === "xlsx" && <label>
           Report contents
           <select value={detail} onChange={(e) => setDetail(e.target.value)}>
-            <option value="detailed">
-              {format === "xlsx" ? "With times" : "With time & details"}
-            </option>
-            <option value="simple">Simple attendance only</option>
+            <option value="detailed">With times</option>
+            <option value="simple">Status only</option>
           </select>
-        </label>
+        </label>}
         <button
           className="button"
           disabled={loading}

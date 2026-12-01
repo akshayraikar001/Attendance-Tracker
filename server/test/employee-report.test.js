@@ -81,7 +81,8 @@ test("simple Excel omits times, notes and methods; detailed Excel retains only o
     assert.equal(values.includes("OTHER EMPLOYEE"), false);
     assert.equal(s.getRow(3).getCell(1).value, "Date");
     assert.equal(s.getRow(3).getCell(2).value, "Status");
-    assert.equal(s.columnCount, detail === "simple" ? 2 : 5);
+    assert.equal(s.getRow(3).getCell(3).value, "Comp-off");
+    assert.equal(s.columnCount, detail === "simple" ? 3 : 6);
     assert.equal(values.includes("Auto from WA"), false);
     assert.equal(s.getRow(4).getCell(2).fill.fgColor.argb, "FFDCFCE7");
     for (const forbidden of [
@@ -93,6 +94,26 @@ test("simple Excel omits times, notes and methods; detailed Excel retains only o
     ])
       assert.equal(s.getRow(3).values.includes(forbidden), false);
   }
+});
+test("holiday half day is separate from normal Present in private Excel", async () => {
+  const file = await buildEmployeeReport({
+    ...input,
+    detail: "simple",
+    format: "xlsx",
+    records: [
+      ...records,
+      { employeeId: 1, date: "2026-10-04", status: "Half day" },
+    ],
+    credits: [{ date: "2026-10-04", presentCredit: 0, halfDayCredit: 1 }],
+  });
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(file.bytes);
+  const sheet = book.worksheets[0];
+  assert.match(sheet.getRow(2).getCell(1).value, /Present: 1/);
+  assert.match(sheet.getRow(2).getCell(1).value, /Comp-off: 0\.5/);
+  assert.equal(sheet.getRow(7).getCell(2).value, "Half day");
+  assert.equal(sheet.getRow(7).getCell(3).value, 0.5);
+  assert.equal(sheet.getRow(7).getCell(2).border.top.color.argb, "FF8B5CF6");
 });
 test("both PDF variants are generated as documents within the connector size limit", async () => {
   for (const detail of ["simple", "detailed"]) {
