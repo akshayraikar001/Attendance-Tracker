@@ -194,6 +194,21 @@ try {
       );
       assert.ok(screen.getByRole("dialog"));
     };
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Direct status" }),
+    );
+    assert.equal(field("In time").value, "");
+    change("In time", display(10));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "In / out time" }),
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Direct status" }),
+    );
+    assert.equal(field("In time").value, display(10));
+    close();
+    fireEvent.click(edit);
+    dialog = screen.getByRole("dialog");
     assert.equal(field("In time").value, display(9));
     assert.equal(field("Out time").value, "");
     change("In time", display(10));
@@ -316,7 +331,12 @@ try {
     change("Department", "Development");
     change("Job title", "Staff");
     fireEvent.submit(dialog.querySelector("form"));
-    await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+    await waitFor(() =>
+      assert.ok(
+        !screen.queryByRole("dialog"),
+        document.querySelector(".toast")?.textContent || "Employee dialog stayed open",
+      ),
+    );
     assert.equal(
       employees.find((e) => e.name === "New employee").department,
       "Development",
@@ -331,7 +351,12 @@ try {
     assert.equal(field("Department").value, "Development");
     change("Department", "Sales");
     fireEvent.submit(dialog.querySelector("form"));
-    await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+    await waitFor(() =>
+      assert.ok(
+        !screen.queryByRole("dialog"),
+        document.querySelector(".toast")?.textContent || "Employee dialog stayed open",
+      ),
+    );
     assert.equal(
       employees.find((e) => e.name === "New employee").department,
       "Sales",
@@ -344,7 +369,12 @@ try {
     assert.equal(field("Left company on").required, true);
     change("Left company on", "2026-12-19");
     fireEvent.submit(dialog.querySelector("form"));
-    await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+    await waitFor(() =>
+      assert.ok(
+        !screen.queryByRole("dialog"),
+        document.querySelector(".toast")?.textContent || "Employee dialog stayed open",
+      ),
+    );
     assert.equal(
       employees.find((e) => e.name === "New employee").inactiveDate,
       "2026-12-19",

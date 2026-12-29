@@ -1767,6 +1767,7 @@ export default function WorkspaceLayout({
                                     onChange={(event) =>
                                       setModal({
                                         ...modal,
+                                        timeTouched: true,
                                         data: {
                                           ...modal.data,
                                           [key]: event.target.value,
@@ -1782,6 +1783,7 @@ export default function WorkspaceLayout({
                                   onClick={() =>
                                     setModal({
                                       ...modal,
+                                      timeTouched: true,
                                       data: { ...modal.data, [key]: "" },
                                     })
                                   }

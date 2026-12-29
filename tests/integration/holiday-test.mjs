@@ -42,12 +42,21 @@ try {
     stdio: "ignore",
   });
   const base = `http://127.0.0.1:${port}/api`;
-  for (let i = 0; i < 80; i++) {
+  let healthy = false;
+  for (let i = 0; i < 300; i++) {
+    if (child.exitCode !== null || child.signalCode !== null) break;
     try {
-      if ((await fetch(base + "/health")).ok) break;
+      if ((await fetch(base + "/health")).ok) {
+        healthy = true;
+        break;
+      }
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  assert.ok(
+    healthy,
+    `Test API did not become healthy (exit: ${child.exitCode ?? child.signalCode ?? "still running"}).`,
+  );
   const credentials = {
     name: "Test Admin",
     email: "owner@example.test",

@@ -6,7 +6,7 @@ Built with React 18, Vite, JavaScript, CSS, Node.js, Express and MySQL/MariaDB. 
 
 ## 1. Install the requirements
 
-- **Node.js 20+** and npm (`node --version`, `npm --version`).
+- **Node.js 20.19+ (20.x), 22.13+ (22.x), or 24+** and npm (`node --version`, `npm --version`).
 - **Git** to clone the project.
 - **Docker Desktop / Docker Compose**, or an existing MySQL 8+ / MariaDB 10.6+ server.
 - For WhatsApp: a separate **Chatery** service and a phone that belongs to the attendance group.
@@ -98,6 +98,21 @@ cd Chatery
 git checkout a5f31a55db0872c1f7e053d09794749f7ad865fb
 npm ci
 ```
+
+This pinned Chatery revision needs the connector patches shipped with Dayline.
+Apply them in order from the Chatery folder before starting it:
+
+```bash
+git apply "/path/to/Attendance-Tracker/docs/chatery-sender-recovery.patch"
+git apply "/path/to/Attendance-Tracker/docs/chatery-history-recovery.patch"
+git apply "/path/to/Attendance-Tracker/docs/chatery-edited-messages.patch"
+git apply "/path/to/Attendance-Tracker/docs/chatery-group-review.patch"
+```
+
+Replace `/path/to/Attendance-Tracker` with the actual Dayline checkout. The
+patches cover sender identity, phone history, edited messages and group review;
+see [connector recovery details](docs/WHATSAPP_SENDER_RECOVERY.md) and
+[WhatsApp setup](docs/WHATSAPP.md) when upgrading an existing patched connector.
 
 Copy Chatery's `.env.example` to `.env`, then configure:
 

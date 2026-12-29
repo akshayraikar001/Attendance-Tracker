@@ -76,6 +76,8 @@ export function parseLeaveMessage(text, timestamp, timeZone) {
     return review(
       "Possible cancellation or negation. Review the original message and choose dates manually.",
     );
+  if (/\b(?:or|either)\b/.test(normalized))
+    return review("Alternative dates: choose the intended dates manually.");
   const base = localMessageTime(timestamp, timeZone).date;
   const [year, month] = base.split("-").map(Number);
   const finish = (from, to, reason = "") => {
@@ -136,9 +138,10 @@ export function parseLeaveMessage(text, timestamp, timeZone) {
     const rest = normalized.replace(weekdayPattern, "");
     if (
       relatives.length ||
-      /\d|\b(?:next|last|following|upcoming|every|each|except|excluding|or|return|returning|back|resume|resuming)\b/.test(
+      /\d|\b(?:next|last|following|upcoming|every|each|except|excluding|return|returning|back|resume|resuming)\b/.test(
         rest,
-      )
+      ) ||
+      new RegExp(`\\b${monthPattern}\\b`).test(rest)
     )
       return review(
         "Mixed dates, another week or exclusions: choose the intended dates manually.",

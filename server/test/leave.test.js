@@ -141,6 +141,8 @@ test("Relative spellings and consecutive lists suggest both dates without approv
     "Cancel leave today and tommorw",
     "Leave today and 2026-10-15",
     "Leave from 8 to 10 and 15,16",
+    "Leave today or tomorrow",
+    "Leave either today or tomorrow",
   ]) {
     assert.equal(parseLeaveMessage(text, at, "UTC").from, null, text);
   }
@@ -193,6 +195,7 @@ test("weekday leave uses the message's Monday–Sunday week", () => {
     "Leave next Friday",
     "Leave Friday and Monday",
     "Leave Friday or Saturday",
+    "Leave Friday in November",
     "Leave Friday return Saturday",
     "Leave today and Friday",
     "Leave Friday 15",
@@ -203,6 +206,11 @@ test("weekday leave uses the message's Monday–Sunday week", () => {
     assert.equal(result.from, null, text);
     assert.ok(result.reason, text);
   }
+  const octoberSunday = Date.parse("2026-10-25T12:00:00Z") / 1000;
+  assert.equal(
+    parseLeaveMessage("Leave on Friday in November", octoberSunday, "UTC").from,
+    null,
+  );
   assert.equal(
     parseLeaveMessage("@Friday leave tomorrow", at, "UTC").from,
     "2026-10-07",

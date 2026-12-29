@@ -89,16 +89,18 @@ Structure validation passed: all 37 unit tests; attendance/auth/WhatsApp/leave/t
 - Sync health uses a red/green indicator and explicit paused/disconnected/failed/in-progress/ready/completed text.
 - Validation: 48 unit tests; admin, WhatsApp, leave, automation and workbook integration checks; WhatsApp controls, both attendance-editor time formats and main UI checks; production build; 1440px and 390px browser checks. The existing ExcelJS bundle-size warning remains. No commit or push was made.
 
-## Deferred review findings — 25 October 2026
+## Deferred review findings — 25 October 2026; resolved 29 December 2026
 
-User asked to remember these and remind them later. Bring up outstanding items at the next commit-readiness/release review or before client handoff. They do not prevent a checkpoint commit; they are not fixed yet. No timed notification is scheduled.
+The four findings from the October review were addressed in the December merge-readiness work:
 
-- [ ] **Attendance editor (medium):** On a new entry, enter a time in Direct status, switch to In / out time, then back. The entered time is cleared. Reproduced in an additional UI check. In `client/src/layouts/WorkspaceLayout.jsx`, mark direct-status time edits as user-entered (`timeTouched`) so mode changes preserve them.
-- [ ] **Leave suggestions (medium):** `Leave today or tomorrow` incorrectly suggests both dates. `Leave on Friday in November`, sent 25 October 2026, incorrectly suggests 23 October. In `server/src/utils/leave-parser.js`, require manual date selection for alternatives and conflicting month references while preserving clear consecutive-date/current-week requests. Approval remains manual.
-- [ ] **Chatery setup (medium):** README pins an upstream version without sender recovery but omits the patch step. Include/link `docs/WHATSAPP_SENDER_RECOVERY.md` and `docs/chatery-sender-recovery.patch` in the main setup instructions, or pin a verified version containing the fix.
-- [ ] **Dependencies:** Production audit reported high-severity advisories for installed `body-parser` 1.20.8 and `zod` 3.25.76. Recheck advisories, update carefully and rerun regression tests before public deployment. The proposed Zod fix was a major-version update; do not apply blindly. Exploitability against Dayline was not confirmed.
+- [x] **Attendance editor:** Direct-status time edits and clears mark the time as user-entered, preserving it across editor mode switches. The 12-hour and 24-hour UI tests cover this.
+- [x] **Leave suggestions:** Alternatives such as `Leave today or tomorrow` and weekdays paired with a different month require manual date selection. Clear consecutive dates and current-week requests retain suggestions. Approval remains manual.
+- [x] **Chatery setup:** README lists the four connector patches in order and links the recovery documentation. All four patches applied cleanly in sequence to the pinned upstream revision in an isolated checkout.
+- [x] **Dependencies:** Updated affected direct and transitive packages, including Zod 4, and confirmed `npm audit` reports zero advisories.
 
-Review checks passed: 51 unit tests; auth/admin/WhatsApp/leave/automation/export/holiday suites; main UI and 12/24-hour attendance editor; auth/time-picker/WhatsApp/leave/employee/users/locations/time-away UI suites; production build and Git whitespace checks. The additional editor reproduction failed, confirming the first finding. Secret-signature scanning found no matches. Live WhatsApp delivery/QR, Keycloak and external map providers were not verified end to end. Logs are under ignored `.local/review/`. No application-code fixes or commit were made during the review.
+On 29 December, `npm run check` passed all 90 unit tests, UI and export checks, isolated database suites and the production build. The existing ExcelJS chunk-size warning remains. The suites use simulated connector responses; live phone delivery was not exercised.
+
+At the October review, 51 unit tests and the then-current UI, integration and build checks passed. The additional editor reproduction failed, confirming the first finding. Secret-signature scanning found no matches. Live WhatsApp delivery/QR, Keycloak and external map providers were not verified end to end. Logs were under ignored `.local/review/`. No application-code fixes or commit were made during that review.
 
 ## Monthly employee report delivery — 31 October 2026
 

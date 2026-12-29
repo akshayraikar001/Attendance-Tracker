@@ -418,8 +418,8 @@ try {
     (await query("SELECT * FROM attendance WHERE employeeId=1")).length,
     3,
   );
-  // Re-enabling time import still fetches old IN messages, but dates before
-  // yesterday now require manual approval.
+  // Re-enabling time import catches up on missing IN times from the previous
+  // three days without requiring individual approval.
   const { createServer } = await import("node:http");
   const bridge = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -459,11 +459,11 @@ try {
         "SELECT * FROM whatsapp_events WHERE messageId='older-paused-in'",
       )
     )[0];
-    assert.equal(oldIn.state, "review");
-    assert.match(oldIn.reason, /today and yesterday/);
+    assert.equal(oldIn.state, "applied");
+    assert.match(oldIn.reason, /Clock-in recorded/);
     assert.equal(
-      (await query("SELECT * FROM attendance WHERE employeeId=6")).length,
-      0,
+      (await query("SELECT * FROM attendance WHERE employeeId=6"))[0].inTime,
+      "10:15",
     );
     assert.equal((await sync.retryEvent(oldIn.id)).state, "applied");
     assert.equal(

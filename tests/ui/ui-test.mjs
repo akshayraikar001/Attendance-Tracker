@@ -239,7 +239,12 @@ try {
     within(dialog).getByRole("textbox", { name: /Notes/ }).value,
     "Second employee note",
   );
-  assert.equal(within(dialog).getByLabelText("In time").value, "10:00 AM");
+  assert.equal(within(dialog).getByLabelText("In time").value, "10:00");
+  assert.equal(
+    within(dialog).getByLabelText("In time").closest(".native-time-display")
+      .dataset.display,
+    "10:00 AM",
+  );
   assert.equal(within(dialog).getByLabelText("Out time").value, "");
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   assert.equal(screen.queryByRole("dialog"), null);
@@ -251,8 +256,9 @@ try {
   fireEvent.change(screen.getByLabelText("Group"), {
     target: { value: "Sales" },
   });
-  assert.ok(screen.getByText("First Person"));
-  assert.equal(screen.queryByText("Second Person"), null);
+  const dailyTable = within(document.querySelector(".daily-report .table-scroll"));
+  assert.ok(dailyTable.getByText("First Person"));
+  assert.equal(dailyTable.queryByText("Second Person"), null);
   console.log("PASS: simple daily report is the default and filters by group.");
   document.querySelector(".account-menu").open = true;
   fireEvent.click(
@@ -286,7 +292,7 @@ try {
   fireEvent.change(screen.getByLabelText("Employee"), {
     target: { value: "1" },
   });
-  assert.equal(screen.getByLabelText("Shift start").value, "10:00 AM");
+  assert.equal(screen.getByLabelText("Shift start").value, "10:00");
   fireEvent.change(screen.getByLabelText("Shift start"), {
     target: { value: "11:00" },
   });
@@ -611,10 +617,15 @@ try {
   );
   await waitFor(() => assert.equal(settings.timeFormat, "12h"));
   await waitFor(() =>
-    assert.equal(screen.getByLabelText("Shift start").value, "9:00 AM"),
+    assert.equal(screen.getByLabelText("Shift start").value, "09:00"),
+  );
+  assert.equal(
+    screen.getByLabelText("Shift start").closest(".native-time-display")
+      .dataset.display,
+    "9:00 AM",
   );
   fireEvent.change(screen.getByLabelText("Shift start"), {
-    target: { value: "12:30 PM" },
+    target: { value: "12:30" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save timings" }));
   await waitFor(() => assert.equal(settings.shiftStart, "12:30"));
@@ -637,7 +648,7 @@ try {
   fireEvent.change(screen.getByLabelText("Employee report to"), {
     target: { value: today },
   });
-  assert.ok(screen.getByRole("heading", { name: "Second Person" }));
+  assert.ok(screen.getByRole("heading", { name: "Second Person", level: 3 }));
   assert.ok(
     screen.getByText(
       entries.find((e) => e.employeeId === 2 && e.date === today).notes,
@@ -731,18 +742,18 @@ try {
   assert.equal(screen.getByLabelText("Automatic Out time").checked, true);
   fireEvent.click(screen.getByLabelText("Deduct a 1-hour break"));
   fireEvent.change(screen.getByLabelText("Check after"), {
-    target: { value: "9:00 PM" },
+    target: { value: "21:00" },
   });
   fireEvent.change(screen.getByLabelText("Save Out time as"), {
-    target: { value: "7:30 PM" },
+    target: { value: "19:30" },
   });
   fireEvent.click(screen.getByText("Day-specific shift times"));
   fireEvent.click(screen.getByLabelText("Saturday"));
   fireEvent.change(screen.getByLabelText("Saturday start"), {
-    target: { value: "11:00 AM" },
+    target: { value: "11:00" },
   });
   fireEvent.change(screen.getByLabelText("Saturday end"), {
-    target: { value: "5:00 PM" },
+    target: { value: "17:00" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save timings" }));
   await waitFor(() => assert.equal(settings.breakDeductionEnabled, true));
