@@ -78,6 +78,12 @@ const api = async (path, body, method) => {
                 type: "text",
                 timestamp: 1793923200,
               },
+              {
+                id: "older-reaction",
+                content: { emoji: "👍", targetMessageId: "older" },
+                type: "reaction",
+                timestamp: 1793923201,
+              },
             ]
           : Array.from({ length: offset ? 1 : 100 }, (_, i) => ({
               id: "group-" + (offset + i),
@@ -151,6 +157,8 @@ const api = async (path, body, method) => {
   }
   if (path === "/whatsapp/sync")
     return { lastSync: new Date().toISOString(), error: null };
+  if (path === "/whatsapp/retry-day")
+    return { matched: 2, applied: 1, review: 1, skipped: 0, errors: 0 };
   if (path === "/whatsapp/links") return { ok: true };
   if (path === "/whatsapp/approve")
     return { state: "applied", reason: "In time recorded." };
@@ -371,6 +379,35 @@ try {
   await screen.findByText("Today message 100");
   fireEvent.click(older.querySelector("summary"));
   await screen.findByText("Yesterday message");
+  fireEvent.click(
+    screen.getByRole("button", { name: `Retry all IN times for ${yesterday}` }),
+  );
+  await waitFor(() =>
+    assert.equal(
+      screen.getByRole("button", {
+        name: `Retry all OUT times for ${yesterday}`,
+      }).disabled,
+      false,
+    ),
+  );
+  assert.deepEqual(
+    calls.filter((c) => c.path === "/whatsapp/retry-day").at(-1).body,
+    { date: yesterday, action: "in" },
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: `Retry all OUT times for ${today}` }),
+  );
+  await waitFor(() =>
+    assert.equal(
+      screen.getByRole("button", { name: `Retry all IN times for ${today}` })
+        .disabled,
+      false,
+    ),
+  );
+  assert.deepEqual(
+    calls.filter((c) => c.path === "/whatsapp/retry-day").at(-1).body,
+    { date: today, action: "out" },
+  );
   fireEvent.click(screen.getByLabelText("Select all days"));
   fireEvent.click(screen.getByRole("button", { name: "Sync selected days" }));
   await waitFor(() =>
@@ -547,6 +584,7 @@ try {
     target: { value: "2026-11-06" },
   });
   await screen.findByText("Yesterday group note");
+  assert.ok(screen.getByText("Reaction 👍"));
   assert.equal(screen.queryByText("Group note 0"), null);
   const syncCount = calls.filter((c) => c.path === "/whatsapp/sync").length;
   fireEvent.click(screen.getByRole("button", { name: "Fetch all messages" }));
@@ -575,7 +613,7 @@ try {
   const beforeSelection = calls.filter(
     (c) => c.path === "/whatsapp/approve",
   ).length;
-  fireEvent.click(screen.getByRole("button", { name: "Select for review" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Select for review" })[0]);
   await screen.findByRole("dialog", { name: "Edit attendance entry" });
   assert.equal(
     calls.filter((c) => c.path === "/whatsapp/approve").length,
@@ -592,6 +630,44 @@ try {
   );
   console.log(
     "PASS: group browser date switching, pagination and selection without automatic approval.",
+  );
+  cleanup();
+  state.config.timeZone = "Asia/Kolkata";
+  state.links = [];
+  state.events = [
+    {
+      id: "typed-out-review",
+      text: "Our time 7:05",
+      senderId: "phone:918767048447",
+      senderName: "Wrong contact label",
+      state: "review",
+      timestamp: Date.parse("2026-12-02T13:53:37Z") / 1000,
+    },
+  ];
+  delete state.days;
+  render(
+    React.createElement(Settings, {
+      api,
+      employees: [
+        { id: 16, name: "Rohini", phone: "+918767048447", status: "Active" },
+      ],
+    }),
+  );
+  await screen.findByText("Wednesday, 2 December 2026");
+  fireEvent.click(screen.getByText("Wednesday, 2 December 2026"));
+  await screen.findByText("Our time 7:05");
+  assert.ok(
+    screen.getAllByText("Rohini").some((element) => element.tagName === "TD"),
+  );
+  assert.equal(screen.queryByText("Wrong contact label"), null);
+  fireEvent.click(screen.getByRole("button", { name: "Edit entry" }));
+  const suggested = screen.getByRole("dialog");
+  assert.equal(within(suggested).getByLabelText("Employee").value, "16");
+  assert.equal(within(suggested).getByLabelText("Date").value, "2026-12-02");
+  assert.equal(within(suggested).getByLabelText("Type").value, "out");
+  assert.equal(within(suggested).getByLabelText("Time").value, "19:05");
+  console.log(
+    "PASS: review uses saved employee number and pre-fills a mistyped OUT time without approving it.",
   );
 } finally {
   cleanup();

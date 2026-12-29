@@ -35,7 +35,7 @@ export default function SendEmployeeReport() {
     }
     api("/employee-reports?" + params)
       .then((data) => {
-        if (alive) setRows(data);
+        if (alive) setRows(data.filter((row) => row.status === "Active"));
       })
       .catch((e) => {
         if (alive) setError(e.message);
@@ -48,6 +48,7 @@ export default function SendEmployeeReport() {
     };
   }, [params, revision]);
   const eligible = (row) =>
+    row.status === "Active" &&
     Boolean(row.phone) &&
     row.delivery?.state !== "sending" &&
     (!row.delivery || resend);
@@ -144,18 +145,18 @@ export default function SendEmployeeReport() {
         </label>
         <label>
           File format
-          <select value={format} onChange={(e) => { setFormat(e.target.value); setDetail("simple"); }}>
+          <select value={format} onChange={(e) => setFormat(e.target.value)}>
             <option value="pdf">PDF</option>
             <option value="xlsx">Excel</option>
           </select>
         </label>
-        {format === "xlsx" && <label>
+        <label>
           Report contents
           <select value={detail} onChange={(e) => setDetail(e.target.value)}>
             <option value="detailed">With times</option>
             <option value="simple">Status only</option>
           </select>
-        </label>}
+        </label>
         <button
           className="button"
           disabled={loading}
@@ -232,7 +233,6 @@ export default function SendEmployeeReport() {
                   </td>
                   <td>
                     {row.name}
-                    {row.status === "Inactive" && <small>Inactive</small>}
                   </td>
                   <td>{row.phone || "Add employee phone number"}</td>
                   <td>

@@ -1,7 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
+import { matchedEmployee } from "./review-suggestion.js";
 import { useTimeFormatter } from "../../components/common/TimeDisplay.jsx";
 
-export default function GroupMessages({ api, zone, onSelected }) {
+function displayMessage(message) {
+  if (typeof message.content === "string" && message.content)
+    return message.content;
+  if (message.type === "reaction" && message.content?.emoji)
+    return `Reaction ${message.content.emoji}`;
+  if (typeof message.caption === "string" && message.caption)
+    return message.caption;
+  return `[${message.type || "message"}]`;
+}
+
+export default function GroupMessages({
+  api,
+  zone,
+  employees,
+  links,
+  onSelected,
+}) {
   const clock = useTimeFormatter();
   const [date, setDate] = useState("");
   const [history, setHistory] = useState(false);
@@ -11,10 +28,12 @@ export default function GroupMessages({ api, zone, onSelected }) {
   const [error, setError] = useState("");
   const generation = useRef(0);
   const startRequested = useRef(false);
-  async function load(more = false) {
+  async function load(more = false, quiet = false) {
     const current = ++generation.current;
-    setBusy(true);
-    setError("");
+    if (!quiet) {
+      setBusy(true);
+      setError("");
+    }
     try {
       const result = await api(
         "/whatsapp/group-messages?" +
@@ -36,9 +55,9 @@ export default function GroupMessages({ api, zone, onSelected }) {
           : result.messages,
       }));
     } catch (e) {
-      if (current === generation.current) setError(e.message);
+      if (current === generation.current && !quiet) setError(e.message);
     } finally {
-      if (current === generation.current) setBusy(false);
+      if (current === generation.current && !quiet) setBusy(false);
     }
   }
   useEffect(() => {
@@ -48,6 +67,13 @@ export default function GroupMessages({ api, zone, onSelected }) {
       generation.current++;
     };
   }, [date, history]);
+  useEffect(() => {
+    if (scanning || busy) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") load(false, true);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [date, history, scanning, busy]);
   useEffect(() => {
     if (data?.scan?.state === "idle" && !history && !scanning) {
       startRequested.current = true;
@@ -239,12 +265,13 @@ export default function GroupMessages({ api, zone, onSelected }) {
             {data?.messages.map((message) => (
               <tr key={message.id}>
                 <td>
-                  {message.senderName || message.sender || "Unknown sender"}
+                  {matchedEmployee(message, employees, links)?.name ||
+                    message.senderName ||
+                    message.sender ||
+                    "Unknown sender"}
                 </td>
                 <td>
-                  {message.content ||
-                    message.caption ||
-                    "[" + message.type + "]"}
+                  {displayMessage(message)}
                   {message.isEdited && <span className="badge">Edited</span>}
                 </td>
                 <td>

@@ -1,7 +1,10 @@
 import { dayBounds, localMessageTime } from "../utils/whatsapp-parser.js";
 import { z } from "zod";
 import { saveEmployeePhone } from "../services/employee-phone.js";
-import { chateryRequest, ensureChatery } from "../integrations/chatery.js";
+import {
+  connectorRequest,
+  ensureConnector,
+} from "../integrations/connector.js";
 import {
   configSchema,
   createWhatsAppService,
@@ -36,6 +39,20 @@ function dayFilter(dates, zone) {
 }
 export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
   const service = createWhatsAppService({ query, transaction, audit });
+  async function groupDelivery(cfg) {
+    if (!cfg.enabled || !cfg.groupId)
+      return { stale: false, lastGroupMessageAt: null };
+    const [row] = await query(
+      `SELECT MAX(timestamp) AS latest FROM whatsapp_group_messages
+       WHERE sessionId=? AND groupId=?`,
+      [cfg.sessionId, cfg.groupId],
+    );
+    const latest = Number(row?.latest || 0);
+    return {
+      stale: Math.floor(Date.now() / 1000) - (latest || cfg.since || 0) >= 36 * 3600,
+      lastGroupMessageAt: latest || null,
+    };
+  }
   app.use("/api/whatsapp", (req, res, next) =>
     req.user.role === "Admin"
       ? next()
@@ -48,8 +65,9 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
         "SELECT config FROM whatsapp_config WHERE id=1",
       );
       const cfg = parse(row.config);
+      const gaps = await service.attendanceGaps(cfg);
       try {
-        const connection = await chateryRequest(
+        const connection = await connectorRequest(
           `/sessions/${encodeURIComponent(cfg.sessionId)}/status`,
           null,
           { missingOK: true },
@@ -57,9 +75,12 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
         res.json({
           connected: Boolean(connection?.isConnected),
           available: true,
+          gaps,
+          recentRecovery: connection?.recentRecovery || null,
+          ...(await groupDelivery(cfg)),
         });
       } catch {
-        res.json({ connected: false, available: false });
+        res.json({ connected: false, available: false, gaps });
       }
     }),
   );
@@ -68,11 +89,12 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
     wrap(async (req, res) => {
       const cfg = await service.config();
       service.poll({ automatic: true }).catch(() => {});
+      const source = await groupDelivery(cfg);
       let connection = { status: "offline", isConnected: false },
         qrCode = null,
         connectionError = null;
       try {
-        const state = await chateryRequest(
+        const state = await connectorRequest(
           `/sessions/${encodeURIComponent(cfg.sessionId)}/status`,
           null,
           { missingOK: true },
@@ -82,10 +104,13 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
             status: state.status,
             isConnected: state.isConnected,
             phoneNumber: state.phoneNumber,
+            lastDisconnectAt: state.lastDisconnectAt,
+            lastDisconnectCode: state.lastDisconnectCode,
+            recentRecovery: state.recentRecovery,
           };
         else connection.status = "not linked";
         if (state && !state.isConnected) {
-          const qr = await chateryRequest(
+          const qr = await connectorRequest(
             `/sessions/${encodeURIComponent(cfg.sessionId)}/qr`,
             null,
             { missingOK: true },
@@ -118,9 +143,15 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
         syncing: Boolean(cfg.syncProgress || service.status.syncing),
         config: cfg,
         connection,
+        source,
         qrCode,
         connectionError,
         ...service.status,
+        recovery: {
+          ...service.status.recovery,
+          gaps: await service.attendanceGaps(cfg),
+          state: service.status.recovery?.state || "checking",
+        },
         events,
         links: await query(
           "SELECT l.*,e.name FROM whatsapp_links l JOIN employees e ON e.id=l.employeeId",
@@ -205,14 +236,14 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
     "/api/whatsapp/connect",
     wrap(async (req, res) => {
       const cfg = await service.config();
-      await ensureChatery();
-      const state = await chateryRequest(
+      await ensureConnector();
+      const state = await connectorRequest(
         `/sessions/${encodeURIComponent(cfg.sessionId)}/status`,
         null,
         { missingOK: true },
       );
       if (!state?.isConnected)
-        await chateryRequest(
+        await connectorRequest(
           `/sessions/${encodeURIComponent(cfg.sessionId)}/connect`,
           {},
         );
@@ -223,7 +254,7 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
     "/api/whatsapp/disconnect",
     wrap(async (req, res) => {
       const cfg = await service.config();
-      await chateryRequest(
+      await connectorRequest(
         `/sessions/${encodeURIComponent(cfg.sessionId)}`,
         undefined,
         { method: "DELETE" },
@@ -275,7 +306,8 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
     wrap(async (req, res) => {
       const cfg = await service.config();
       res.json(
-        (await chateryRequest("/groups", { sessionId: cfg.sessionId })).groups,
+        (await connectorRequest("/groups", { sessionId: cfg.sessionId }))
+          .groups,
       );
     }),
   );
@@ -285,7 +317,7 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
       const data = configSchema.parse(req.body);
       if (data.enabled || data.leaveEnabled) {
         const groups = (
-          await chateryRequest("/groups", { sessionId: data.sessionId })
+          await connectorRequest("/groups", { sessionId: data.sessionId })
         ).groups;
         if (!groups.some((g) => g.id === data.groupId))
           throw fail("The linked phone is not in this group.");
@@ -393,6 +425,15 @@ export function registerWhatsApp({ app, wrap, query, transaction, audit }) {
         })
         .parse(req.body);
       res.json(await service.retryEvent(id, overwrite));
+    }),
+  );
+  app.post(
+    "/api/whatsapp/retry-day",
+    wrap(async (req, res) => {
+      const { date, action } = z
+        .object({ date: dateSchema, action: z.enum(["in", "out"]) })
+        .parse(req.body);
+      res.json(await service.retryDay(date, action));
     }),
   );
   app.post(

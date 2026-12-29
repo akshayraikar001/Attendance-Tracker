@@ -58,6 +58,15 @@ export function senderIdentity(message) {
   }
   return null;
 }
+export function isAttendanceCandidate(text) {
+  const value = withoutMentions(String(text || "")).trim();
+  // Keep likely mistyped clock messages available for manual correction.
+  // This only selects for review; the strict parser still controls application.
+  return (
+    /^(?:(?:clock|check)[ -]?)?(?:(?:in|out|ot|oout|outt|inn)(?=\b|\d)|our(?:\s+time\s*[:=-]?\s*\d|\s+\d))/i.test(value) ||
+    /\b(?:in|out)\s*time\s*[:=-]?\s*\d{1,2}(?:\s*[.:]\s*\d{1,2})?\b/i.test(value)
+  );
+}
 export function parseAttendanceMessage(text, timestamp, timeZone, config = {}) {
   text = withoutMentions(text);
   if (!/^(?:(?:clock|check)[ -]?)?(?:in|out)(?:\s*time)?\b/i.test(text.trim()))
@@ -69,8 +78,26 @@ export function parseAttendanceMessage(text, timestamp, timeZone, config = {}) {
     );
   const base = localMessageTime(timestamp, timeZone);
   if (!match) return { reason: "Unrecognized attendance message" };
+  let date = base.date;
+  let clockValue = match[2];
+  const dated = clockValue.match(/^(.*?)\s+(\d{4}-\d{2}-\d{2})$/);
+  if (dated) {
+    clockValue = dated[1];
+    date = dated[2];
+    const parsedDate = new Date(date + "T00:00:00Z");
+    const oldest = new Date(base.date + "T12:00:00Z");
+    oldest.setUTCDate(oldest.getUTCDate() - 7);
+    if (
+      !clockValue ||
+      Number.isNaN(parsedDate.valueOf()) ||
+      parsedDate.toISOString().slice(0, 10) !== date ||
+      date > base.date ||
+      date < oldest.toISOString().slice(0, 10)
+    )
+      return { reason: "Dated time must be within the last seven days." };
+  }
   // Normalize the complete clock value only; keep unrelated text for review.
-  const explicit = match[2]
+  const explicit = clockValue
     .replace(/^(\d{1,2})(\s*(?:am|pm)?)$/i, "$1:00$2")
     .replace(/^(\d{1,2})\s*[.:]\s*(\d{2})(\s*(?:am|pm)?)$/i, "$1:$2$3");
   if (explicit && !/^\d{1,2}:\d{2}\s*(?:am|pm)?$/i.test(explicit))
@@ -81,19 +108,28 @@ export function parseAttendanceMessage(text, timestamp, timeZone, config = {}) {
   if (!time) return { reason: "Invalid time; review this message." };
   if (explicit && !/[ap]m$/i.test(explicit)) {
     const [hour, minute] = explicit.split(":").map(Number);
-    if (hour >= 1 && hour <= 8)
-      time = `${String(hour + 12).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    if (hour >= 1 && hour <= 8) {
+      const morning = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+      const evening = `${String(hour + 12).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+      const start = config.attendanceWindowStart ?? "09:00";
+      const end = config.attendanceWindowEnd ?? "20:00";
+      const morningInWindow = morning >= start && morning <= end;
+      const eveningInWindow = evening >= start && evening <= end;
+      if (
+        config.attendanceWindowEnabled !== false &&
+        morningInWindow !== eveningInWindow
+      )
+        time = morningInWindow ? morning : evening;
+      else {
+        const sentMinutes =
+          Number(base.time.slice(0, 2)) * 60 + Number(base.time.slice(3));
+        const morningDistance = Math.abs(sentMinutes - hour * 60 - minute);
+        const eveningDistance = Math.abs(sentMinutes - (hour + 12) * 60 - minute);
+        if (Math.min(morningDistance, eveningDistance) > 4 * 60)
+          return { reason: "Ambiguous time; add AM/PM or use 24-hour time." };
+        time = morningDistance < eveningDistance ? morning : evening;
+      }
+    }
   }
-  const start = config.attendanceWindowStart ?? "09:00";
-  const end = config.attendanceWindowEnd ?? "20:00";
-  if (
-    config.attendanceWindowEnabled !== false &&
-    explicit &&
-    !/[ap]m$/i.test(explicit) &&
-    (time < start || time > end)
-  )
-    return {
-      reason: `Time must be between ${start} and ${end}. Use AM/PM for a time outside this window.`,
-    };
-  return { action: match[1].toLowerCase(), date: base.date, time };
+  return { action: match[1].toLowerCase(), date, time };
 }

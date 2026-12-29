@@ -107,6 +107,16 @@ const existingTime = {
   overnight: 0,
 };
 
+test("bulk direct status keeps an open In-only entry in progress", async () => {
+  const f = bulkFixture([{ ...existingTime, mode: "manual", status: "Present" }]);
+  const body = { entryMode: "status", status: "Present", overwrite: true };
+  const preview = await f.call(true, body);
+  await f.call(false, { ...body, previewToken: preview.previewToken });
+  assert.equal(f.writes[0][2], "time");
+  assert.equal(f.writes[0][6], "In progress");
+  assert.equal(f.writes[0][7], null);
+});
+
 test("bulk time preserves each filled side unless overwrite is enabled; preview matches save", async () => {
   for (const [old, input, expectedIn, expectedOut] of [
     [existingTime, { inTime: "10:00", outTime: "19:00" }, "09:30", "19:00"],

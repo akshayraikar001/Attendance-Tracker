@@ -286,6 +286,8 @@ export function registerAdminRoutes({ app, wrap, transaction, audit, query }) {
                   overnight: Boolean(old?.overnight),
                   status: input.status,
                 };
+                if (entry.mode === "manual" && entry.inTime && !entry.outTime)
+                  entry.mode = "time";
                 if (
                   input.entryMode === "time" &&
                   entry.outTime &&

@@ -30,6 +30,7 @@ const people = [
   { id: 1, name: "Akshay Rao", phone: "+919000000001", status: "Active" },
   { id: 2, name: "Other Employee", phone: "+919000000002", status: "Active" },
   { id: 3, name: "No Phone", phone: null, status: "Active" },
+  { id: 4, name: "Former Employee", phone: "+919000000004", status: "Inactive" },
 ];
 globalThis.fetch = async (url, options = {}) => {
   let data;
@@ -67,14 +68,22 @@ try {
   const { default: Component } = await import("../../" + file);
   render(React.createElement(Component));
   await screen.findByRole("checkbox", { name: "Select Akshay Rao" });
+  assert.equal(screen.queryByText("Former Employee"), null);
   assert.equal(
     screen.getByRole("checkbox", { name: "Select No Phone" }).disabled,
     true,
   );
+  assert.equal(screen.getByLabelText("File format").value, "pdf");
+  fireEvent.change(screen.getByLabelText("Report contents"), {
+    target: { value: "detailed" },
+  });
+  await screen.findByRole("checkbox", { name: "Select Akshay Rao" });
+  assert.equal(screen.getByLabelText("Report contents").value, "detailed");
   fireEvent.change(screen.getByLabelText("File format"), {
     target: { value: "xlsx" },
   });
   await screen.findByRole("checkbox", { name: "Select Akshay Rao" });
+  assert.equal(screen.getByLabelText("Report contents").value, "detailed");
   fireEvent.change(screen.getByLabelText("Report contents"), {
     target: { value: "simple" },
   });

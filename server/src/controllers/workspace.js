@@ -90,8 +90,8 @@ export function registerWorkspaceRoutes({
         await c.execute("SELECT id FROM settings WHERE id=1 FOR UPDATE");
         await ensureCatalog(c, e);
         const [r] = await c.execute(
-          "INSERT INTO employees (name,email,department,role,status) VALUES (?,?,?,?,?)",
-          [e.name, e.email, e.department, e.role, e.status],
+          "INSERT INTO employees (name,email,department,role,status,inactiveDate) VALUES (?,?,?,?,?,?)",
+          [e.name, e.email, e.department, e.role, e.status, e.inactiveDate],
         );
         e.phone = await saveEmployeePhone(c, r.insertId, e.phone ?? null);
         await audit(c, "Employee added", "employee", r.insertId, e);
@@ -114,8 +114,8 @@ export function registerWorkspaceRoutes({
         if (!old.length)
           throw Object.assign(new Error("Employee not found"), { status: 404 });
         await c.execute(
-          "UPDATE employees SET name=?,email=?,department=?,role=?,status=? WHERE id=?",
-          [e.name, e.email, e.department, e.role, e.status, req.params.id],
+          "UPDATE employees SET name=?,email=?,department=?,role=?,status=?,inactiveDate=? WHERE id=?",
+          [e.name, e.email, e.department, e.role, e.status, e.inactiveDate, req.params.id],
         );
         if (e.phone !== undefined)
           await saveEmployeePhone(c, Number(req.params.id), e.phone);
@@ -196,7 +196,7 @@ export function registerWorkspaceRoutes({
       res.json(
         (
           await query(
-            "SELECT a.*,e.name,e.department,e.email FROM attendance a JOIN employees e ON e.id=a.employeeId WHERE a.date BETWEEN ? AND ? ORDER BY a.date DESC,e.name",
+            "SELECT a.*,e.name,e.department,e.email,(aa.employeeId IS NOT NULL) AS wasAutoAbsent FROM attendance a JOIN employees e ON e.id=a.employeeId LEFT JOIN auto_absences aa ON aa.employeeId=a.employeeId AND aa.date=a.date WHERE a.date BETWEEN ? AND ? ORDER BY a.date DESC,e.name",
             [from, to],
           )
         ).map((row) => ({ ...row, notes: attendanceNotes(row.notes) })),
@@ -226,11 +226,37 @@ export function registerWorkspaceRoutes({
           "SELECT * FROM attendance WHERE employeeId=? AND date=? FOR UPDATE",
           [e.employeeId, e.date],
         );
+        if (
+          old[0]?.mode === "manual" &&
+          old[0].status === "Absent" &&
+          e.mode === "manual" &&
+          e.status === "Absent" &&
+          (e.inTime || e.outTime)
+        ) {
+          const [automaticAbsence] = await c.execute(
+            "SELECT employeeId FROM auto_absences WHERE employeeId=? AND date=?",
+            [e.employeeId, e.date],
+          );
+          if (automaticAbsence.length) {
+            e.mode = "time";
+            if (!e.inTime)
+              throw Object.assign(new Error("Clock-in time is required"), {
+                status: 400,
+              });
+            if (
+              e.notes ===
+              "Automatically marked Absent after day end: no attendance was recorded."
+            )
+              e.notes = "";
+          }
+        }
         if (e.mode === "manual" && old[0]) {
           for (const key of ["inTime", "outTime", "overnight"])
             if (!Object.hasOwn(req.body, key))
               e[key] = key === "overnight" ? Boolean(old[0][key]) : old[0][key];
         }
+        if (e.mode === "manual" && e.inTime && !e.outTime)
+          e.mode = "time";
         try {
           calc = calculate(e, rules);
         } catch (error) {

@@ -4,12 +4,14 @@ import {
   testDatabasePort,
 } from "../helpers/database.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import mysql from "mysql2/promise";
 import { spawnSync } from "node:child_process";
 import {
   configSchema,
   createWhatsAppService,
 } from "../../server/src/services/whatsapp.js";
+import { createAutoClockOut } from "../../server/src/services/auto-clockout.js";
 import { registerWhatsApp } from "../../server/src/controllers/whatsapp.js";
 const admin = await connectTestAdmin();
 const database = "attendance_whatsapp_test_" + Date.now();
@@ -427,12 +429,13 @@ try {
     )[0].state,
     "review",
   );
+  const completedFetches = lateFetches;
   lateMessages = [msg("late-in", "IN 09:00", 8, t - 60)];
   lateClock += 120 * 60000 - 1;
   await lateService.poll({ automatic: true });
   assert.equal(
     lateFetches,
-    1,
+    completedFetches,
     "Completed scans still respect the 120-minute setting",
   );
   lateClock++;
@@ -450,6 +453,38 @@ try {
     "applied",
   );
 
+  // A current message must apply while an older recovery scan is still
+  // fetching pages; otherwise a wide cutoff delays live attendance.
+  await query(
+    "INSERT INTO employees (id,name,department,role,status,phone) VALUES (909,'Fresh IN','Sales','Staff','Active','+919888880909')",
+  );
+  await query(
+    "INSERT INTO whatsapp_links (identity,employeeId) VALUES ('phone:919888880909',909)",
+  );
+  await resetSync({ autoApprove: true, messagesPerSync: 1 });
+  const freshMessage = {
+    ...msg("fresh-during-backlog", "IN 10:28", 1, t),
+    sender: "919888880909@s.whatsapp.net",
+  };
+  const priorityService = createWhatsAppService({
+    query,
+    transaction,
+    audit,
+    request: async (_path, body) => ({
+      messages: body.cursor ? [] : [freshMessage],
+      cursor: body.cursor ? null : freshMessage.id,
+      hasMore: !body.cursor,
+    }),
+  });
+  await priorityService.poll();
+  assert.equal(priorityService.status.error, null);
+  assert.equal((await priorityService.config()).syncProgress.phase, "fetch");
+  assert.equal(
+    (await query("SELECT state FROM whatsapp_events WHERE messageId=?", [freshMessage.id]))[0]
+      .state,
+    "applied",
+  );
+
   // Applying a large pending queue is also bounded and survives a restart.
   await resetSync();
   let queueCalls = 0;
@@ -458,6 +493,8 @@ try {
   ).reverse();
   const queueRequest = async (_, body) => {
     queueCalls++;
+    if (!body.cursor && body.recoverHistory === false)
+      return { messages: [], hasMore: false };
     const offset = body.cursor
       ? pendingHistory.findIndex((m) => m.id === body.cursor) + 1
       : 0;
@@ -492,7 +529,7 @@ try {
     request: queueRequest,
   });
   await queued.poll();
-  assert.equal(queueCalls, beforeDrainCalls);
+  assert.ok(queueCalls > beforeDrainCalls, "recent messages are checked while the queue drains");
   assert.equal((await queued.config()).syncProgress, null);
   const pendingEvents = await query(
     "SELECT * FROM whatsapp_events WHERE messageId LIKE 'pending-%'",
@@ -553,15 +590,13 @@ try {
       audit,
       request: async (_route, body) => {
         freshCalls++;
-        assert.equal(body.cursor, null);
+        assert.equal(body.cursor ?? null, null);
         assert.equal(body.recoverHistory, false);
         return { messages: [], scannedCount: 0, hasMore: false };
       },
     });
     await recovered.poll({ automatic: true });
-    assert.equal(freshCalls, 0);
-    await recovered.poll();
-    assert.equal(freshCalls, 1);
+    assert.equal(freshCalls, 2);
     assert.equal(recovered.status.error, null);
     assert.equal((await recovered.config()).syncProgress, null);
     assert.equal((await recovered.config()).resumeFromCache, false);
@@ -612,9 +647,8 @@ try {
       0,
     );
   }
-  // Cached messages are not proof that a phone history request has finished.
+  // Cached messages remain importable while a phone history request is pending.
   await resetSync({ groupHistoryVersion: 1, checkedThrough: t - 100 });
-  let phonePending = true;
   let phoneClock = Date.now();
   const phoneRecovery = createWhatsAppService({
     query,
@@ -622,38 +656,21 @@ try {
     audit,
     now: () => phoneClock,
     request: async (_route, body) => {
+      if (body.recoverHistory === false)
+        return { messages: [], hasMore: false };
       assert.equal(body.recoverHistory, true);
       return {
         messages: [msg("phone-recovery", "OUT 18:00", 6)],
-        historyPending: phonePending,
+        historyPending: true,
         hasMore: false,
         scannedCount: 1,
       };
     },
   });
   await phoneRecovery.poll();
-  assert.match(phoneRecovery.status.error, /history recovery is pending/);
-  assert.equal((await phoneRecovery.config()).checkedThrough, t - 100);
-  assert.equal(
-    (
-      await query(
-        "SELECT * FROM whatsapp_events WHERE messageId='phone-recovery'",
-      )
-    ).length,
-    0,
-  );
-  assert.equal(
-    (await phoneRecovery.config()).syncProgress.waitingForHistory,
-    true,
-  );
-  assert.equal(
-    (await phoneRecovery.config()).syncProgress.recoverHistory,
-    true,
-  );
-  phonePending = false;
-  phoneClock += 16000;
-  await phoneRecovery.poll({ automatic: true });
   assert.equal(phoneRecovery.status.error, null);
+  assert.equal(phoneRecovery.status.recovery.state, "waiting for phone history");
+  assert.ok((await phoneRecovery.config()).checkedThrough > t - 100);
   assert.equal(
     (
       await query(
@@ -662,6 +679,7 @@ try {
     ).length,
     1,
   );
+  assert.equal((await phoneRecovery.config()).syncProgress, null);
   // A page containing only hidden protocol messages still has a valid cursor.
   await resetSync({ groupHistoryVersion: 1, messagesPerSync: 1 });
   const rawPages = createWhatsAppService({
@@ -702,8 +720,10 @@ try {
     query,
     transaction,
     audit,
-    request: async () => {
+    request: async (_route, body) => {
       stalledCalls++;
+      if (body.recoverHistory === false && !body.cursor)
+        return { messages: [], hasMore: false };
       return {
         messages: [msg("stalled", "IN 11:00", 6)],
         cursor: "stalled-cursor",
@@ -712,7 +732,7 @@ try {
     },
   });
   await stalled.poll();
-  assert.equal(stalledCalls, 2);
+  assert.equal(stalledCalls, 3);
   assert.match(stalled.status.error, /pagination stalled/);
   assert.equal((await stalled.config()).syncProgress.scanned, 1);
   assert.equal(
@@ -726,7 +746,9 @@ try {
     query,
     transaction,
     audit,
-    request: async () => {
+    request: async (_route, body) => {
+      if (body.recoverHistory === false && !body.cursor)
+        return { messages: [], hasMore: false };
       await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
         JSON.stringify({ ...cfg, autoApprove: false, revision: 201 }),
       ]);
@@ -826,7 +848,8 @@ try {
   assert.equal(anotherDevice.since, 0);
   const returnedAgain = await saveConfig({ ...same, sessionId: cfg.sessionId });
   assert.equal(returnedAgain.since, cfg.since);
-  // An unusually late old message is recovered by the daily full-history scan.
+  // A two-day-old message now enters the rolling recent scan without waiting
+  // for the next full-history scan. Approval remains off in this test.
   clock = Date.now();
   await resetSync({
     checkedThrough: Math.floor(clock / 1000),
@@ -848,8 +871,8 @@ try {
       await query(
         "SELECT * FROM whatsapp_events WHERE messageId='delayed-history'",
       )
-    ).length,
-    0,
+    )[0].state,
+    "review",
   );
   clock += 86401000;
   await delayed.poll();
@@ -1135,7 +1158,7 @@ try {
     "boundary-old",
     "IN 10:00",
     9,
-    Date.parse("2026-10-13T05:00:00Z") / 1000,
+    Date.parse("2026-10-10T05:00:00Z") / 1000,
   );
   // retry=true is also used by automatic sync and must NOT bypass the limit.
   assert.equal(
@@ -1524,6 +1547,7 @@ try {
     await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
       JSON.stringify(editConfig),
     ]);
+    await query("DELETE FROM whatsapp_group_messages WHERE groupId='123@g.us'");
     const inserted = await query(
       "INSERT INTO employees (name,department,role,status,phone) VALUES ('Edit test','Sales','Staff','Active','+919000000099')",
     );
@@ -1666,6 +1690,55 @@ try {
       "review",
     );
     assert.equal(await readTime(), "11:15");
+    const typo = {
+      ...editedMsg,
+      id: "mistyped-out-review",
+      content: "Our time 7:05",
+      isEdited: false,
+    };
+    const routine = createWhatsAppService({
+      query,
+      transaction,
+      audit,
+      request: async () => ({
+        messages: [
+          typo,
+          {
+            ...typo,
+            id: "routine-photo",
+            type: "image",
+            content: null,
+            caption: "Team photo",
+          },
+          { ...typo, id: "routine-chat", content: "Good morning" },
+        ],
+        hasMore: false,
+      }),
+    });
+    await routine.poll();
+    assert.equal(routine.status.error, null);
+    const [typoEvent] = await query(
+      "SELECT state,reason FROM whatsapp_events WHERE messageId='mistyped-out-review'",
+    );
+    assert.equal(typoEvent.state, "review");
+    assert.match(typoEvent.reason, /Unrecognized/);
+    assert.equal(
+      (
+        await query(
+          "SELECT COUNT(*) n FROM whatsapp_events WHERE messageId='routine-chat'",
+        )
+      )[0].n,
+      0,
+    );
+    assert.equal(
+      (
+        await query(
+          "SELECT COUNT(*) n FROM whatsapp_group_messages WHERE groupId='123@g.us' AND JSON_UNQUOTE(JSON_EXTRACT(message,'$.id')) IN ('mistyped-out-review','routine-photo','routine-chat')",
+        )
+      )[0].n,
+      3,
+    );
+    assert.equal(await readTime(), "11:15");
     const groupMessage = {
       ...editedMsg,
       id: "manual-selection",
@@ -1701,7 +1774,7 @@ try {
     });
     await browser.scanGroupMessages({ start: true });
     const listed = await browser.groupMessages({ date: correction.date });
-    assert.equal(listed.messages.length, 4);
+    assert.ok(listed.messages.length >= 7);
     assert.ok(listed.messages.some((m) => m.content === "Hello everyone"));
     assert.ok(listed.messages.some((m) => m.type === "image"));
     const times = listed.messages.find((m) => m.id === "both-times");
@@ -1756,7 +1829,7 @@ try {
     assert.equal((await browser.groupMessages()).messages.length, 0);
     assert.equal(
       (await browser.groupMessages({ history: true })).messages.length,
-      4,
+      listed.messages.length,
     );
     await browser.scanGroupMessages({ start: true });
     assert.equal((await browser.groupMessages()).messages.length, 0);
@@ -1795,6 +1868,44 @@ try {
     );
     assert.equal((await paged.scanGroupMessages()).scan.state, "complete");
     assert.equal((await paged.groupMessages()).messages.length, 2);
+    const pendingCursors = [];
+    const pendingPages = createWhatsAppService({
+      query,
+      transaction,
+      audit,
+      request: async (_route, body) => {
+        pendingCursors.push(body.cursor);
+        return body.cursor
+          ? { messages: [], scannedCount: 0, hasMore: false, historyPending: true }
+          : { messages: [{ ...groupMessage, id: "pending-cache-page" }],
+              scannedCount: 1, cursor: "pending-cache-page", hasMore: true,
+              historyPending: true };
+      },
+    });
+    const firstPending = await pendingPages.scanGroupMessages({ start: true });
+    assert.equal(firstPending.scan.state, "scanning");
+    assert.equal(Number(firstPending.scan.scanned), 1);
+    const secondPending = await pendingPages.scanGroupMessages();
+    assert.equal(secondPending.scan.state, "waiting");
+    assert.deepEqual(pendingCursors, [null, "pending-cache-page"]);
+    const stalePageCalls = [];
+    const stalePages = createWhatsAppService({
+      query, transaction, audit,
+      request: async (_route, body) => {
+        stalePageCalls.push(body.cursor);
+        if (body.cursor === "lost-page")
+          throw new Error("WhatsApp history cursor is unavailable. Restart the history scan.");
+        return stalePageCalls.length === 1
+          ? { messages: [{ ...groupMessage, id: "stale-first" }],
+              cursor: "lost-page", hasMore: true }
+          : { messages: [{ ...groupMessage, id: "stale-recovered" }],
+              hasMore: false };
+      },
+    });
+    assert.equal((await stalePages.scanGroupMessages({ start: true })).scan.state, "scanning");
+    assert.equal((await stalePages.scanGroupMessages()).scan.state, "complete");
+    assert.deepEqual(stalePageCalls, [null, "lost-page", null]);
+    assert.ok((await stalePages.groupMessages()).messages.some((m) => m.id === "stale-recovered"));
     let release, started;
     const waiting = new Promise((resolve) => {
       started = resolve;
@@ -1835,6 +1946,409 @@ try {
       "PASS: edited-message opt-in, manual-only approval, preserved original attendance, correction validation and explicit overwrite.",
     );
   }
+  // Day retry must include server-side history beyond the browser's loaded page,
+  // stay inside the requested date and direction, and leave edits for review.
+  const bulkDate = new Date((t - 86400) * 1000).toISOString().slice(0, 10);
+  const bulkCfg = { ...cfg, groupId: "bulk@g.us" };
+  await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
+    JSON.stringify(bulkCfg),
+  ]);
+  await query(
+    "INSERT INTO employees (name,department,role,status) VALUES ('Bulk test','Sales','Staff','Active')",
+  );
+  const [bulkEmployee] = await query(
+    "SELECT id FROM employees WHERE name='Bulk test'",
+  );
+  await query("INSERT INTO whatsapp_links (identity,employeeId) VALUES (?,?)", [
+    "phone:919876543210987",
+    bulkEmployee.id,
+  ]);
+  const bulkStart = Date.parse(bulkDate + "T00:00:00Z") / 1000;
+  const bulkId = (suffix) =>
+    createHash("sha256")
+      .update(JSON.stringify(["test", bulkCfg.groupId, "bulk-" + suffix]))
+      .digest("hex");
+  for (const [suffix, text, stamp, edited] of [
+    ["a", "IN 09:00", bulkStart + 10 * 3600, 0],
+    ["b", "OUT 18:00", bulkStart + 18 * 3600, 0],
+    ["c", "IN 10:00", bulkStart + 10 * 3600, 1],
+    ["d", "IN 09:00", bulkStart + 86400 + 10 * 3600, 0],
+  ])
+    await query(
+      "INSERT INTO whatsapp_events (id,sessionId,groupId,messageId,senderId,senderName,text,timestamp,state,reason,isEdited) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+      [
+        bulkId(suffix),
+        "test",
+        bulkCfg.groupId,
+        "bulk-" + suffix,
+        "phone:919876543210987",
+        "Bulk test",
+        text,
+        stamp,
+        "review",
+        "Needs review",
+        edited,
+      ],
+    );
+  const bulkIn = await service.retryDay(bulkDate, "in");
+  assert.deepEqual(bulkIn, {
+    matched: 2,
+    applied: 1,
+    review: 0,
+    skipped: 1,
+    errors: 0,
+  });
+  assert.equal(
+    (
+      await query("SELECT state FROM whatsapp_events WHERE id=?", [bulkId("d")])
+    )[0].state,
+    "review",
+  );
+  const bulkOut = await service.retryDay(bulkDate, "out");
+  assert.equal(bulkOut.applied, 1);
+  assert.equal(
+    (
+      await query(
+        "SELECT outTime FROM attendance WHERE employeeId=? AND date=?",
+        [bulkEmployee.id, bulkDate],
+      )
+    )[0].outTime,
+    "18:00",
+  );
+  console.log(
+    "PASS: per-day IN and OUT retries stay scoped and skip edited messages.",
+  );
+  // A completed day's IN without OUT requests phone history automatically.
+  // Today's open IN is not treated as a missing message.
+  const gapGroup = "gap-recovery@g.us";
+  const gapDate = "2026-12-10";
+  const gapStart = Date.parse(gapDate + "T00:00:00Z") / 1000;
+  const gapConfig = {
+    ...cfg,
+    groupId: gapGroup,
+    groupHistoryVersion: 1,
+    syncProgress: null,
+    resumeFromCache: false,
+    since: 0,
+  };
+  await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
+    JSON.stringify(gapConfig),
+  ]);
+  for (const [suffix, text, stamp, reason, date] of [
+    ["in", "IN 09:00", gapStart + 9 * 3600, "Clock-in recorded.", gapDate],
+    ["anchor", "IN 09:00", gapStart + 33 * 3600, "Clock-in recorded.", "2026-12-11"],
+  ])
+    await query(
+      "INSERT INTO whatsapp_events (id,sessionId,groupId,messageId,senderId,senderName,text,timestamp,state,reason,employeeId,date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+      [
+        createHash("sha256").update("gap-" + suffix).digest("hex"),
+        "test",
+        gapGroup,
+        "gap-" + suffix,
+        "phone:919000000001",
+        "Gap test",
+        text,
+        stamp,
+        "applied",
+        reason,
+        1,
+        date,
+      ],
+    );
+  let gapRecoveryNow = Date.parse("2026-12-11T12:00:00Z");
+  const recoveryCalls = [];
+  const gapRecovery = createWhatsAppService({
+    query,
+    transaction,
+    audit,
+    now: () => gapRecoveryNow,
+    request: async (route, body) => {
+      recoveryCalls.push({ route, ...body });
+      return { messages: [], historyPending: true };
+    },
+  });
+  await gapRecovery.recoverMissingOut();
+  assert.equal(recoveryCalls.length, 5);
+  assert.match(recoveryCalls[0].route, /recover-recent$/);
+  assert.equal(recoveryCalls[1].cursor, "gap-anchor");
+  assert.equal(recoveryCalls[1].recoverHistory, true);
+  assert.ok(recoveryCalls.some((x) => x.cursor === null));
+  assert.equal(Number(gapRecovery.status.recovery.gaps[0].missing), 1);
+  assert.equal(gapRecovery.status.recovery.state, "waiting for phone history");
+  const missedDayCalls = [];
+  const missedDayRecovery = createWhatsAppService({
+    query,
+    transaction,
+    audit,
+    now: () => Date.parse("2026-12-12T12:00:00Z"),
+    request: async (route, body) => {
+      missedDayCalls.push({ route, ...body });
+      return { messages: [], historyPending: true };
+    },
+  });
+  await missedDayRecovery.recoverMissingOut();
+  assert.equal(missedDayCalls.length, 5);
+  assert.match(missedDayCalls[0].route, /recover-recent$/);
+  assert.equal(missedDayCalls[1].cursor, "gap-anchor");
+  assert.ok(missedDayCalls.some((x) => x.cursor === null));
+  gapRecoveryNow += 6 * 3600000 + 60000;
+  await query(
+    "INSERT INTO whatsapp_events (id,sessionId,groupId,messageId,senderId,senderName,text,timestamp,state,reason,employeeId,date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+    [
+      createHash("sha256").update("gap-out").digest("hex"),
+      "test", gapGroup, "gap-out", "phone:919000000001", "Gap test",
+      "OUT 18:00", gapStart + 18 * 3600, "applied", "Clock-out recorded.", 1, gapDate,
+    ],
+  );
+  await gapRecovery.recoverMissingOut();
+  assert.equal(gapRecovery.status.recovery.gaps.length, 0);
+  assert.equal(recoveryCalls.length, 10);
+  assert.equal(recoveryCalls[6].cursor, null);
+  gapRecoveryNow += 31 * 60000;
+  await gapRecovery.recoverMissingOut();
+  assert.equal(gapRecovery.status.recovery.state, "waiting for phone history");
+  assert.equal(recoveryCalls.length, 11);
+  assert.equal(recoveryCalls[10].cursor, null);
+  console.log("PASS: missing OUT triggers targeted recovery; routine history checks cover today's and completed days' missing IN.");
+  // A real OUT arriving two days late replaces the system's generated OUT
+  // without enabling overwrites of other historical attendance.
+  await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
+    JSON.stringify({ ...gapConfig, autoApprove: true, autoOverwrite: false }),
+  ]);
+  const [ruleRow] = await query("SELECT rules FROM settings WHERE id=1");
+  const rules = typeof ruleRow.rules === "string"
+    ? JSON.parse(ruleRow.rules) : ruleRow.rules;
+  await query("UPDATE settings SET rules=? WHERE id=1", [
+    JSON.stringify({ ...rules, attendanceTimeZone: "UTC", autoClockOutSince: gapDate,
+      autoClockOutEnabled: true, autoClockOutCatchUp: true }),
+  ]);
+  let delayedOutNow = Date.parse("2026-12-11T12:00:00Z");
+  const delayedOut = createWhatsAppService({
+    query, transaction, audit, now: () => delayedOutNow,
+    request: async () => ({ messages: [], hasMore: false }),
+  });
+  const delayedMessage = (id, text, stamp) => ({
+    ...msg(id, text, 2, stamp), chatId: gapGroup,
+  });
+  assert.equal((await delayedOut.ingest(
+    delayedMessage("late-in", "IN 09:00", gapStart + 9 * 3600), "test",
+  )).state, "applied");
+  const automaticOut = createAutoClockOut({
+    transaction, audit, now: () => Date.parse("2026-12-11T21:00:00Z"),
+  });
+  await automaticOut();
+  assert.equal((await query(
+    "SELECT outTime FROM attendance WHERE employeeId=2 AND date=?", [gapDate],
+  ))[0].outTime, "19:05");
+  delayedOutNow = Date.parse("2026-12-12T12:00:00Z");
+  assert.equal((await delayedOut.ingest(
+    delayedMessage("late-out", "OUT 18:00", gapStart + 18 * 3600), "test",
+  )).state, "applied");
+  assert.equal((await query(
+    "SELECT outTime FROM attendance WHERE employeeId=2 AND date=?", [gapDate],
+  ))[0].outTime, "18:00");
+  assert.doesNotMatch((await query(
+    "SELECT notes FROM attendance WHERE employeeId=2 AND date=?", [gapDate],
+  ))[0].notes, /Auto Out time Added/);
+  assert.equal(Number((await query(
+    "SELECT COUNT(*) AS total FROM auto_clockouts WHERE employeeId=2 AND date=?", [gapDate],
+  ))[0].total), 0);
+  console.log("PASS: delayed WhatsApp OUT replaces a generated OUT without manual approval.");
+  const oldDate = "2026-12-08";
+  const oldStart = Date.parse(oldDate + "T00:00:00Z") / 1000;
+  const oldOutId = "gap-missing-in-out";
+  await query(
+    "INSERT INTO whatsapp_events (id,sessionId,groupId,messageId,senderId,senderName,text,timestamp,state,reason,employeeId,date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+    [
+      createHash("sha256").update(JSON.stringify(["test", gapGroup, oldOutId])).digest("hex"),
+      "test", gapGroup, oldOutId, "phone:919000000003", "Gap test",
+      "OUT 18:00", oldStart + 18 * 3600, "review",
+      "Clock-out arrived without a clock-in. Import or enter clock-in first.", 3, oldDate,
+    ],
+  );
+  gapRecoveryNow += 31 * 60000;
+  await gapRecovery.recoverMissingOut();
+  assert.equal(gapRecovery.status.recovery.gaps[0].direction, "IN");
+  let latePairNow = Date.parse("2026-12-11T12:00:00Z");
+  const latePair = createWhatsAppService({
+    query, transaction, audit, now: () => latePairNow,
+    request: async () => ({ messages: [], hasMore: false }),
+  });
+  const oldIn = { ...msg("gap-missing-in", "IN 09:00", 3, oldStart + 9 * 3600),
+    chatId: gapGroup };
+  assert.equal((await latePair.ingest(oldIn, "test")).state, "applied");
+  const latePairOut = { ...msg(oldOutId, "OUT 18:00", 3, oldStart + 18 * 3600),
+    chatId: gapGroup };
+  assert.equal((await latePair.ingest(latePairOut, "test", true)).state, "applied");
+  assert.equal((await query(
+    "SELECT outTime FROM attendance WHERE employeeId=3 AND date=?", [oldDate],
+  ))[0].outTime, "18:00");
+  console.log("PASS: recovered old IN resolves an OUT waiting for IN automatically.");
+  // A deep history job must not make recent attendance wait behind a first
+  // page filled with conversation and reactions after a reconnection.
+  const mixedGroup = "mixed-recent@g.us";
+  const mixedNow = Date.parse("2026-12-21T12:00:00Z");
+  const mixedDay = "2026-12-19";
+  await query(
+    "INSERT INTO employees (id,name,department,role,status,phone) VALUES (120,'Mixed Feed','Sales','Staff','Active','+91900000000120')",
+  );
+  const mixedStamp = Date.parse(mixedDay + "T04:00:00Z") / 1000;
+  const mixedMessage = (id, text, timestamp, type = "text") => ({
+    ...msg(id, text, 120, timestamp),
+    chatId: mixedGroup,
+    type,
+    content: type === "reaction" ? { emoji: "👍" } : text,
+  });
+  const mixedHistory = [
+    ...Array.from({ length: 361 }, (_, i) =>
+      mixedMessage(
+        "mixed-chatter-" + i,
+        "Good morning",
+        mixedNow / 1000 - i,
+        i % 3 === 0 ? "reaction" : "text",
+      ),
+    ),
+    mixedMessage("mixed-out", "OUT 18:00", mixedStamp + 9 * 3600),
+    mixedMessage("mixed-in", "IN 09:00", mixedStamp),
+  ];
+  await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
+    JSON.stringify({
+      ...gapConfig,
+      groupId: mixedGroup,
+      autoApprove: true,
+      autoOverwrite: false,
+      since: Date.parse("2026-12-17T00:00:00Z") / 1000,
+      checkedThrough: mixedNow / 1000,
+      lastHistoryScan: mixedNow / 1000,
+      messagesPerSync: 50,
+      syncProgress: {
+        phase: "fetch",
+        cursor: "older-cursor",
+        scanned: 50,
+        startedAt: mixedNow / 1000,
+        fullScan: false,
+        recoverHistory: false,
+        cutoff: Date.parse("2026-12-17T00:00:00Z") / 1000,
+      },
+    }),
+  ]);
+  const mixedCalls = [];
+  const mixedService = createWhatsAppService({
+    query, transaction, audit, now: () => mixedNow,
+    request: async (_route, body) => {
+      mixedCalls.push(body);
+      if (body.cursor === "older-cursor")
+        return { messages: [], scannedCount: 0, hasMore: false };
+      const offset = body.cursor
+        ? mixedHistory.findIndex((m) => m.id === body.cursor) + 1 : 0;
+      const messages = mixedHistory.slice(offset, offset + body.limit);
+      return {
+        messages, scannedCount: messages.length,
+        cursor: messages.at(-1)?.id,
+        hasMore: offset + messages.length < mixedHistory.length,
+      };
+    },
+  });
+  await mixedService.poll();
+  assert.equal(mixedService.status.error, null);
+  assert.ok(mixedCalls.some((call) => call.cursor === mixedHistory[49].id));
+  const [mixedAttendance] = await query(
+    "SELECT inTime,outTime FROM attendance WHERE employeeId=120 AND date=?",
+    [mixedDay],
+  );
+  assert.equal(mixedAttendance.inTime, "09:00");
+  assert.equal(mixedAttendance.outTime, "18:00");
+  assert.equal(Number((await query(
+    "SELECT COUNT(*) n FROM whatsapp_group_messages WHERE groupId=?",
+    [mixedGroup],
+  ))[0].n), mixedHistory.length);
+  await query(
+    "INSERT INTO employees (id,name,department,role,status,phone) VALUES (121,'Manual Day','Sales','Staff','Active','+91900000000121')",
+  );
+  await query(
+    "INSERT INTO attendance (employeeId,date,mode,status,inTime,notes,rules) VALUES (121,?,'manual','Present','10:30','Entered manually','{}')",
+    [mixedDay],
+  );
+  await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
+    JSON.stringify({ ...(await mixedService.config()), autoOverwrite: true }),
+  ]);
+  const protectedMessage = {
+    ...mixedMessage("mixed-manual", "IN 09:00", mixedStamp, "text"),
+    sender: "91900000000121@s.whatsapp.net",
+  };
+  assert.equal((await mixedService.ingest(protectedMessage, "test")).state, "review");
+  assert.equal((await query(
+    "SELECT inTime FROM attendance WHERE employeeId=121 AND date=?",
+    [mixedDay],
+  ))[0].inTime, "10:30");
+  console.log("PASS: recent multi-page catch-up keeps unrelated text and reactions and applies two-day-old IN/OUT in order.");
+  const staleConfig = await mixedService.config();
+  const staleCutoff = Date.parse("2026-12-17T00:00:00Z") / 1000;
+  await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
+    JSON.stringify({
+      ...staleConfig,
+      syncProgress: {
+        phase: "fetch",
+        cursor: "stale-cursor",
+        scanned: 50,
+        startedAt: mixedNow / 1000,
+        fullScan: false,
+        recoverHistory: false,
+        cutoff: staleCutoff,
+      },
+    }),
+  ]);
+  const staleService = createWhatsAppService({
+    query, transaction, audit, now: () => mixedNow,
+    request: async (_route, body) => {
+      if (body.cursor === "stale-cursor")
+        throw new Error("WhatsApp history cursor is unavailable. Restart the history scan.");
+      return { messages: [], scannedCount: 0, hasMore: false };
+    },
+  });
+  await staleService.poll();
+  const restarted = (await staleService.config()).syncProgress;
+  assert.equal(restarted.cursor, null);
+  assert.equal(restarted.cutoff, staleCutoff);
+  await staleService.poll();
+  assert.equal(staleService.status.error, null);
+  assert.equal((await staleService.config()).syncProgress, null);
+  console.log("PASS: an evicted connector cursor restarts the saved scan without losing its cutoff.");
+  // A group reply sent today with yesterday's date must complete yesterday's
+  // attendance; otherwise reminders would move OUT times to the wrong day.
+  const datedGroup = "dated-reminder@g.us";
+  await query(
+    "INSERT INTO employees (id,name,department,role,status,phone) VALUES (122,'Dated Reply','Sales','Staff','Active','+91900000000122')",
+  );
+  await query("UPDATE whatsapp_config SET config=? WHERE id=1", [
+    JSON.stringify({ ...cfg, groupId: datedGroup, timeZone: "Asia/Kolkata",
+      autoApprove: true, since: Date.parse("2026-12-25T00:00:00Z") / 1000,
+      syncProgress: null }),
+  ]);
+  const datedService = createWhatsAppService({
+    query, transaction, audit, now: () => Date.parse("2026-12-27T12:00:00Z"),
+  });
+  const datedMessage = (id, content, timestamp) => ({
+    id, content, timestamp, type: "text", isGroup: true,
+    chatId: datedGroup, sender: "91900000000122@s.whatsapp.net",
+  });
+  assert.equal((await datedService.ingest(datedMessage(
+    "dated-in", "IN 09:00", Date.parse("2026-12-26T03:30:00Z") / 1000,
+  ), "test", true)).state, "applied");
+  assert.equal((await datedService.ingest(datedMessage(
+    "dated-out", "OUT 18:30 2026-12-26", Date.parse("2026-12-27T06:00:00Z") / 1000,
+  ), "test", true)).state, "applied");
+  const [datedDay] = await query(
+    "SELECT inTime,outTime FROM attendance WHERE employeeId=122 AND date=?",
+    ["2026-12-26"],
+  );
+  assert.equal(datedDay.inTime, "09:00");
+  assert.equal(datedDay.outTime, "18:30");
+  assert.equal((await query(
+    "SELECT COUNT(*) n FROM attendance WHERE employeeId=122 AND date=?",
+    ["2026-12-27"],
+  ))[0].n, 0);
+  console.log("PASS: dated WhatsApp group resend completes the previous day without moving OUT to today.");
 } finally {
   if (pool) await pool.end();
   await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);

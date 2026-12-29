@@ -266,13 +266,15 @@ export default function WorkspaceLayout({
     const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(entryDate || "")
       ? entryDate
       : initialDate;
+    const automaticAbsence =
+      existing?.wasAutoAbsent && existing.status === "Absent";
     setModal({
       type: "attendance",
       timeTouched: false,
       data: {
         employeeId: numericEmployeeId || active[0]?.id || "",
         date: safeDate,
-        mode: existing?.mode || "time",
+        mode: automaticAbsence ? "time" : existing?.mode || "time",
         inTime:
           typeof existing?.inTime === "string"
             ? existing.inTime
@@ -286,7 +288,12 @@ export default function WorkspaceLayout({
         )
           ? existing.status
           : "Present",
-        notes: existing?.notes || "",
+        notes:
+          automaticAbsence &&
+          existing.notes ===
+            "Automatically marked Absent after day end: no attendance was recorded."
+            ? ""
+            : existing?.notes || "",
       },
     });
   }
@@ -535,6 +542,7 @@ export default function WorkspaceLayout({
                             : departments[0] || "",
                           role: "",
                           status: "Active",
+                          inactiveDate: "",
                         },
                       })
                     }
@@ -1052,6 +1060,11 @@ export default function WorkspaceLayout({
                       <div className="employee-email">
                         Phone: {e.phone || "Not added"}
                       </div>
+                      {e.status === "Inactive" && e.inactiveDate && (
+                        <div className="employee-email">
+                          Left company: {shortDate(e.inactiveDate)}
+                        </div>
+                      )}
                       <button
                         className="button"
                         onClick={() => setModal({ type: "employee", data: e })}
@@ -1533,7 +1546,14 @@ export default function WorkspaceLayout({
                           onChange={(e) =>
                             setModal({
                               ...modal,
-                              data: { ...modal.data, status: e.target.value },
+                              data: {
+                                ...modal.data,
+                                status: e.target.value,
+                                inactiveDate:
+                                  e.target.value === "Active"
+                                    ? ""
+                                    : modal.data.inactiveDate || "",
+                              },
                             })
                           }
                         >
@@ -1541,6 +1561,25 @@ export default function WorkspaceLayout({
                           <option>Inactive</option>
                         </select>
                       </label>
+                      {modal.data.status === "Inactive" && (
+                        <label>
+                          Left company on
+                          <input
+                            type="date"
+                            required
+                            value={modal.data.inactiveDate || ""}
+                            onChange={(event) =>
+                              setModal({
+                                ...modal,
+                                data: {
+                                  ...modal.data,
+                                  inactiveDate: event.target.value,
+                                },
+                              })
+                            }
+                          />
+                        </label>
+                      )}
                     </div>
                   ) : (
                     <>

@@ -3611,78 +3611,39 @@ textarea {
   }
 }
 
-.clock-input {
+.native-time-display {
   position: relative;
   display: block;
   min-width: 0;
 }
-.clock-input > input {
+.native-time-display > input {
   width: 100%;
-  padding-right: 44px;
+  color: transparent;
 }
-.clock-input-trigger {
+.native-time-display > input::-webkit-datetime-edit {
+  color: transparent;
+}
+.native-time-display::after {
+  content: attr(data-display);
   position: absolute;
-  right: 4px;
   top: 50%;
+  left: 12px;
+  max-width: calc(100% - 48px);
   transform: translateY(-50%);
+  overflow: hidden;
+  color: var(--text, inherit);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.date-time-clock-input {
   display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-.clock-input-trigger:hover {
-  background: #8db49625;
-}
-.clock-input-trigger:focus-visible {
-  outline: 2px solid #8db496;
-}
-.clock-input-trigger:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.clock-input-picker {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 6px);
-  left: 0;
-  width: 100%;
-  min-width: 230px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #fff;
-  color: #252d2b;
-  box-shadow: 0 8px 24px #0002;
-}
-.clock-input-selectors {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.clock-input-selectors select {
-  flex: 1;
-  min-width: 0;
-  width: auto;
-  margin: 0;
-  padding: 8px 4px;
-}
-.clock-input-actions {
-  display: flex;
-  justify-content: flex-end;
+  grid-template-columns: minmax(130px, 1fr) minmax(125px, 1fr);
   gap: 8px;
-  margin-top: 12px;
 }
-[data-theme="dark"] .clock-input-picker {
-  background: #1b241f;
-  color: #e0e9e2;
-  border-color: #344338;
+.date-time-clock-input > input { min-width: 0; }
+@media (max-width: 460px) {
+  .date-time-clock-input { grid-template-columns: 1fr; }
 }
-
 /* Account actions remain labeled and reachable at every screen width. */
 .sidebar {
   overflow-y: auto;
@@ -5555,6 +5516,8 @@ textarea {
 }
 .whatsapp-day-buttons {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 .whatsapp-day-buttons .button {
@@ -5586,7 +5549,8 @@ textarea {
     padding: 16px 12px;
   }
   .whatsapp-day-buttons {
-    flex-direction: column;
+    grid-column: 2;
+    justify-content: flex-start;
     gap: 6px;
   }
   .whatsapp-day-buttons .button {
@@ -5609,6 +5573,11 @@ textarea {
   font-size: 12px;
   line-height: 1.5;
   white-space: nowrap;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 @media (max-width: 950px) {
   .topbar {

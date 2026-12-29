@@ -64,12 +64,19 @@ export default function Topbar({
         <span>{page}</span>
       </div>
       {user.role === "Admin" && (
-        <span className="navbar-whatsapp-status" role="status">
+        <button
+          type="button"
+          className="navbar-whatsapp-status"
+          onClick={() => navigate("WhatsApp attendance")}
+          title="Open WhatsApp attendance"
+        >
           <span
             aria-hidden="true"
             style={{
               color: whatsapp?.connected
-                ? "#16a34a"
+                ? whatsapp.stale || whatsapp.gaps?.length
+                  ? "#d97706"
+                  : "#16a34a"
                 : whatsapp
                   ? "#dc2626"
                   : "#818682",
@@ -83,9 +90,13 @@ export default function Topbar({
             : whatsapp.available === false
               ? "unavailable"
               : whatsapp.connected
-                ? "connected"
+                ? whatsapp.gaps?.length
+                  ? `connected · ${whatsapp.gaps.reduce((sum, gap) => sum + Number(gap.missing || 0), 0)} WhatsApp IN/OUT gap(s)`
+                  : whatsapp.stale
+                  ? "connected · group delivery unverified"
+                  : "connected"
                 : "disconnected"}
-        </span>
+        </button>
       )}
       <div className="topbar-right">
         <button

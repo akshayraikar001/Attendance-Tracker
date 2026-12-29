@@ -596,8 +596,64 @@ try {
   );
   assert.equal(legacy.inTime, null);
   assert.equal(legacy.outTime, "19:00");
+  const autoAbsentDate = "2026-12-12";
+  const autoAbsentNote =
+    "Automatically marked Absent after day end: no attendance was recorded.";
+  await admin.query(
+    `INSERT INTO \`${database}\`.attendance (employeeId,date,mode,status,notes,rules) VALUES (?,?,'manual','Absent',?,?)`,
+    [first.id, autoAbsentDate, autoAbsentNote, JSON.stringify(await api("/settings"))],
+  );
+  await admin.query(
+    `INSERT INTO \`${database}\`.auto_absences (employeeId,date) VALUES (?,?)`,
+    [first.id, autoAbsentDate],
+  );
+  await api(
+    "/attendance",
+    {
+      employeeId: first.id,
+      date: autoAbsentDate,
+      mode: "manual",
+      status: "Absent",
+      inTime: "10:00",
+      outTime: "14:00",
+      notes: autoAbsentNote,
+    },
+    "POST",
+  );
+  const correctedAbsence = (await api("/attendance")).find(
+    (r) => r.employeeId === first.id && r.date === autoAbsentDate,
+  );
+  assert.equal(correctedAbsence.mode, "time");
+  assert.notEqual(correctedAbsence.status, "Absent");
+  assert.equal(correctedAbsence.workedMinutes, 240);
+  assert.equal(correctedAbsence.notes, "");
+  assert.equal(correctedAbsence.wasAutoAbsent, 1);
+  await api(
+    `/employees/${second.id}`,
+    { ...second, status: "Inactive", inactiveDate: null },
+    "PUT",
+    400,
+  );
+  await api(
+    `/employees/${second.id}`,
+    { ...second, status: "Inactive", inactiveDate: "2026-12-19" },
+    "PUT",
+  );
+  const departed = (await api("/employees")).find((employee) => employee.id === second.id);
+  assert.equal(departed.status, "Inactive");
+  assert.equal(departed.inactiveDate, "2026-12-19");
+  await api(
+    `/employees/${second.id}`,
+    { ...departed, status: "Active" },
+    "PUT",
+  );
+  assert.equal(
+    (await api("/employees")).find((employee) => employee.id === second.id)
+      .inactiveDate,
+    null,
+  );
   console.log(
-    "PASS: bulk field protection, Out-only preview/apply blocking, overnight status changes and settings save with legacy incomplete attendance.",
+    "PASS: bulk field protection, Out-only preview/apply blocking, overnight status changes, automatic absence correction and settings save with legacy incomplete attendance.",
   );
 } finally {
   if (child && child.exitCode === null) {

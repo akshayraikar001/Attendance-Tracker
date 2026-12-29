@@ -2,15 +2,13 @@ import { app, whatsapp } from "./app.js";
 import { transaction, audit } from "./database/transactions.js";
 import { createAutoClockOut } from "./services/auto-clockout.js";
 import { createAutoAbsent } from "./services/auto-absence.js";
-import { ensureChatery } from "./integrations/chatery.js";
+import { createWhatsAppWorker } from "./services/whatsapp-worker.js";
+import { ensureConnector } from "./integrations/connector.js";
 import { startLocalDatabaseMonitor } from "./services/local-database.js";
 await startLocalDatabaseMonitor();
 if (process.env.CHATERY_MANAGED_PATH)
-  ensureChatery().catch((error) => console.error(error.message));
-const whatsappTimer = setInterval(
-  () => whatsapp.poll({ automatic: true }),
-  15000,
-);
+  ensureConnector().catch((error) => console.error(error.message));
+const whatsappTimer = setInterval(createWhatsAppWorker(whatsapp), 15000);
 whatsappTimer.unref();
 const autoClockOut = createAutoClockOut({ transaction, audit });
 const runAutoClockOut = () =>

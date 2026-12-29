@@ -103,6 +103,8 @@ test("clock-in only remains in progress and records lateness without inventing h
     calculate({ ...open, outTime: "18:30" }, defaults).status,
     "Present",
   );
+  const direct = calculate({ ...open, mode: "manual", status: "Present" }, defaults);
+  assert.deepEqual(direct, calculate(open, defaults));
 });
 test("clock-out can be omitted but clock-in is still required", () => {
   const open = entrySchema.parse({

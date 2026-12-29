@@ -3,6 +3,7 @@ import { holidayForDate } from "../../../../shared/calendar.js";
 import DateNavigator, {
   RangeNavigator,
 } from "../../components/common/DateNavigator.jsx";
+import { TimeInput } from "../../components/common/TimeDisplay.jsx";
 export default function BulkAttendance({
   employees,
   records = [],
@@ -244,8 +245,7 @@ export default function BulkAttendance({
                   <div className="bulk-dates">
                     <label>
                       In time
-                      <input
-                        type="time"
+                      <TimeInput
                         value={inTime}
                         onChange={(e) => update(setInTime, e.target.value)}
                       />
@@ -259,8 +259,7 @@ export default function BulkAttendance({
                     </label>
                     <label>
                       Out time
-                      <input
-                        type="time"
+                      <TimeInput
                         value={outTime}
                         onChange={(e) => update(setOutTime, e.target.value)}
                       />

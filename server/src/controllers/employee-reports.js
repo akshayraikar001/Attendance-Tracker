@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { buildEmployeeReport } from "../services/employee-report.js";
-import { chateryRequest } from "../integrations/chatery.js";
+import { connectorRequest } from "../integrations/connector.js";
 import { normalizePhone } from "../../../shared/phone.js";
 import { compOffCredits } from "../../../shared/comp-off.js";
 const selection = z.object({
@@ -24,7 +24,7 @@ export function registerEmployeeReports({
   query,
   transaction,
   audit,
-  send = chateryRequest,
+  send = connectorRequest,
   build = buildEmployeeReport,
 }) {
   app.use("/api/employee-reports", (req, res, next) =>
@@ -37,7 +37,7 @@ export function registerEmployeeReports({
     wrap(async (req, res) => {
       const input = selection.parse(req.query);
       const employees = await query(
-        "SELECT id,name,phone,status FROM employees ORDER BY name",
+        "SELECT id,name,phone,status FROM employees WHERE status='Active' ORDER BY name",
       );
       const deliveries = await query(
         "SELECT employeeId,state,sentAt,filename,error,phone,TIMESTAMPDIFF(SECOND,updatedAt,UTC_TIMESTAMP()) AS age FROM employee_report_sends WHERE month=? AND format=? AND detail=?",
@@ -62,12 +62,14 @@ export function registerEmployeeReports({
       );
     }),
   );
-  async function report(input) {
+  async function report(input, forSend = false) {
     const [employee] = await query(
-      "SELECT id,name,phone FROM employees WHERE id=?",
+      "SELECT id,name,phone,status FROM employees WHERE id=?",
       [input.employeeId],
     );
     if (!employee) throw fail("Employee not found.", 404);
+    if (forSend && employee.status !== "Active")
+      throw fail("This employee is inactive and cannot receive a report.", 409);
     const [setting] = await query("SELECT rules FROM settings WHERE id=1");
     const records = await query(
       "SELECT * FROM attendance WHERE employeeId=? AND date>=? AND date<LAST_DAY(?)+INTERVAL 1 DAY ORDER BY date",
@@ -138,7 +140,7 @@ export function registerEmployeeReports({
           resend: z.boolean().default(false),
         })
         .parse(req.body);
-      const { employee, file } = await report(input);
+      const { employee, file } = await report(input, true);
       let phone;
       try {
         phone = normalizePhone(employee.phone);
@@ -168,7 +170,7 @@ export function registerEmployeeReports({
         mimetype: file.mime,
         caption: `Hi ${employee.name.trim().split(/\s+/)[0]}, Kindly Review your ${new Date(input.month + "-01T12:00:00Z").toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" })} Attendence`,
       };
-      // Chatery's default JSON body limit is 100 KB. Never send a public report URL.
+      // The local bridge's JSON body limit is 100 KB. Never send a public report URL.
       if (Buffer.byteLength(JSON.stringify(payload)) > 95 * 1024)
         throw fail(
           "This report is too large for the connector. Choose Excel or simple attendance.",
@@ -179,9 +181,11 @@ export function registerEmployeeReports({
       await transaction(async (c) => {
         await c.execute("SELECT id FROM settings WHERE id=1 FOR UPDATE");
         const [currentEmployees] = await c.execute(
-          "SELECT phone FROM employees WHERE id=? FOR UPDATE",
+          "SELECT phone,status FROM employees WHERE id=? FOR UPDATE",
           [employee.id],
         );
+        if (currentEmployees[0]?.status !== "Active")
+          throw fail("This employee is inactive and cannot receive a report.", 409);
         if (currentEmployees[0]?.phone !== employee.phone)
           throw fail(
             "The employee phone changed. Refresh before sending.",

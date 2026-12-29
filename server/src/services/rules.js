@@ -145,7 +145,33 @@ export const employeeSchema = z.object({
       /^(engineering|engineers?)$/i.test(value) ? "Developer" : value,
     ),
   status: z.enum(["Active", "Inactive"]).default("Active"),
-});
+  inactiveDate: z.preprocess(
+    (value) => (value === "" || value == null ? null : value),
+    z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .refine(
+        (value) =>
+          !Number.isNaN(Date.parse(value)) &&
+          new Date(value).toISOString().slice(0, 10) === value,
+        "Choose a valid leaving date",
+      )
+      .nullable()
+      .default(null),
+  ),
+})
+  .superRefine((employee, context) => {
+    if (employee.status === "Inactive" && !employee.inactiveDate)
+      context.addIssue({
+        code: "custom",
+        path: ["inactiveDate"],
+        message: "Enter the date this employee left the company",
+      });
+  })
+  .transform((employee) => ({
+    ...employee,
+    inactiveDate: employee.status === "Active" ? null : employee.inactiveDate,
+  }));
 export const entrySchema = z
   .object({
     employeeId: z.number().int().positive(),
@@ -186,7 +212,7 @@ export function calculate(entry, rules) {
   if (entry.mode === "manual" && entry.inTime)
     return {
       ...calculate({ ...entry, mode: "time" }, rules),
-      status: entry.status,
+      ...(!entry.outTime ? {} : { status: entry.status }),
     };
   if (entry.mode === "manual")
     return {

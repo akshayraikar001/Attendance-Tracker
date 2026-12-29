@@ -7,6 +7,32 @@ const hash = (value) =>
 const parse = (value) =>
   typeof value === "string" ? JSON.parse(value) : value;
 const fail = (message) => Object.assign(new Error(message), { status: 409 });
+export async function saveGroupMessage(c, cfg, m) {
+  const message = {};
+  for (const key of [
+    "id",
+    "chatId",
+    "isGroup",
+    "type",
+    "content",
+    "caption",
+    "sender",
+    "senderName",
+    "timestamp",
+    "isEdited",
+  ])
+    if (m[key] !== undefined) message[key] = m[key];
+  await c.execute(
+    "INSERT INTO whatsapp_group_messages (id,sessionId,groupId,timestamp,message) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE timestamp=VALUES(timestamp),message=VALUES(message)",
+    [
+      hash([cfg.sessionId, cfg.groupId, m.id]),
+      cfg.sessionId,
+      cfg.groupId,
+      Number(m.timestamp),
+      JSON.stringify(message),
+    ],
+  );
+}
 export function createGroupMessages({
   config,
   query,
@@ -124,20 +150,28 @@ export function createGroupMessages({
     });
     if (!["scanning", "waiting"].includes(job.state)) return;
     await ensure();
-    const data = await request("/chats/messages", {
+    const page = (cursor, recoverHistory) => request("/chats/messages", {
       ...source(cfg),
       chatId: cfg.groupId,
       limit: 50,
-      cursor: job.pageCursor,
-      recoverHistory: true,
+      cursor,
+      recoverHistory,
     });
+    let data;
+    try {
+      data = await page(job.pageCursor, true);
+    } catch (error) {
+      if (!job.pageCursor || !/history cursor is unavailable/i.test(error.message))
+        throw error;
+      // The connector replaced its cache after reconnecting. Saved messages
+      // remain keyed by ID, so restarting from the head cannot duplicate them.
+      job.pageCursor = null;
+      job.scanned = 0;
+      data = await page(null, false);
+    }
     if (!Array.isArray(data.messages))
       throw fail("Invalid group message page.");
-    if (
-      !data.historyPending &&
-      data.hasMore &&
-      (!data.cursor || data.cursor === job.pageCursor)
-    )
+    if (data.hasMore && (!data.cursor || data.cursor === job.pageCursor))
       throw fail("History scan stalled. Fetch again.");
     await transaction(async (c) => {
       await c.execute("SELECT id FROM settings WHERE id=1 FOR UPDATE");
@@ -155,45 +189,19 @@ export function createGroupMessages({
           !Number.isSafeInteger(Number(m.timestamp))
         )
           continue;
-        const message = {};
-        for (const key of [
-          "id",
-          "chatId",
-          "isGroup",
-          "type",
-          "content",
-          "caption",
-          "sender",
-          "senderName",
-          "timestamp",
-          "isEdited",
-        ])
-          if (m[key] !== undefined) message[key] = m[key];
         // No attendance parser or pattern gate: retain every returned group message.
-        await c.execute(
-          "INSERT INTO whatsapp_group_messages (id,sessionId,groupId,timestamp,message) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE timestamp=VALUES(timestamp),message=VALUES(message)",
-          [
-            hash([cfg.sessionId, cfg.groupId, m.id]),
-            cfg.sessionId,
-            cfg.groupId,
-            Number(m.timestamp),
-            JSON.stringify(message),
-          ],
-        );
+        await saveGroupMessage(c, cfg, m);
       }
       await c.execute(
         "UPDATE whatsapp_group_scans SET pageCursor=?,state=?,scanned=? WHERE id=?",
         [
-          data.historyPending ? job.pageCursor : data.cursor || null,
-          data.historyPending
-            ? "waiting"
-            : data.hasMore
-              ? "scanning"
+          data.cursor || job.pageCursor || null,
+          data.hasMore
+            ? "scanning"
+            : data.historyPending
+              ? "waiting"
               : "complete",
-          job.scanned +
-            (data.historyPending
-              ? 0
-              : Number(data.scannedCount ?? data.messages.length)),
+          job.scanned + Number(data.scannedCount ?? data.messages.length),
           id,
         ],
       );

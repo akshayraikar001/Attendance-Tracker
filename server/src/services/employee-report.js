@@ -201,6 +201,7 @@ export async function buildEmployeeReport({
   } else {
     const doc = new PDFDocument({
       size: "A4",
+      layout: detailed ? "landscape" : "portrait",
       margin: 40,
       compress: true,
       info: {
@@ -219,11 +220,24 @@ export async function buildEmployeeReport({
     );
     const left = 40,
       tableWidth = doc.page.width - 80;
-    const columns = [
-      ["Date", 120],
-      ["Status", tableWidth - 220],
-      ["Comp-off", 100],
-    ];
+    const columns = detailed
+      ? [
+          ["Date", 100],
+          ["Status", 155],
+          ["Comp-off", 85],
+          ["In time", 140],
+          ["Out time", 180],
+          ["Hours", tableWidth - 660],
+        ]
+      : [
+          ["Date", 120],
+          ["Status", tableWidth - 220],
+          ["Comp-off", 100],
+        ];
+    const hours = (minutes) =>
+      minutes == null
+        ? "—"
+        : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
     let y;
     const heading = () => {
       doc.fontSize(19).fillColor("#256B52").text("Attendance report", left, 38);
@@ -234,7 +248,7 @@ export async function buildEmployeeReport({
       doc
         .fontSize(10)
         .fillColor("#555555")
-        .text(label + " · Attendance status");
+        .text(label + (detailed ? " · Attendance with times" : " · Attendance status"));
       doc.moveDown(0.6).fontSize(8).text(counts, { width: tableWidth });
       y = doc.y + 12;
       doc.rect(left, y, tableWidth, 24).fill("#256B52");
@@ -250,7 +264,18 @@ export async function buildEmployeeReport({
     };
     heading();
     for (const [index, r] of rows.entries()) {
-      const values = [r.date, r.status, String(r.compOffPresent + r.compOffHalfDay * 0.5)];
+      const values = [
+        r.date,
+        r.status,
+        String(r.compOffPresent + r.compOffHalfDay * 0.5),
+        ...(detailed
+          ? [
+              clock(r.inTime),
+              clock(r.outTime) + (r.overnight ? " (+1 day)" : ""),
+              hours(r.workedMinutes),
+            ]
+          : []),
+      ];
       doc.fontSize(8);
       const cells = values;
       const height = Math.max(
@@ -292,6 +317,14 @@ export async function buildEmployeeReport({
         .strokeColor("#E2E8F0")
         .lineWidth(0.4)
         .stroke();
+    }
+    if (detailed) {
+      const total = rows.reduce((sum, r) => sum + (r.workedMinutes || 0), 0);
+      if (y + 30 > doc.page.height - 55) {
+        doc.addPage();
+        heading();
+      }
+      doc.fontSize(8).fillColor("#222222").text(`Total hours: ${hours(total)}`, left + 6, y + 9);
     }
     doc.end();
     bytes = await complete;

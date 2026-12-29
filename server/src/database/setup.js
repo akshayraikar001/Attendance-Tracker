@@ -1,7 +1,7 @@
 import { pool, query } from "../config/db.js";
 import { defaults, calculate } from "../services/rules.js";
 await query(
-  `CREATE TABLE IF NOT EXISTS employees (id INT AUTO_INCREMENT PRIMARY KEY,name VARCHAR(100) NOT NULL,email VARCHAR(160) NULL UNIQUE,department VARCHAR(80) NOT NULL,role VARCHAR(100) NOT NULL,status VARCHAR(16) NOT NULL DEFAULT 'Active',createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`,
+  `CREATE TABLE IF NOT EXISTS employees (id INT AUTO_INCREMENT PRIMARY KEY,name VARCHAR(100) NOT NULL,email VARCHAR(160) NULL UNIQUE,department VARCHAR(80) NOT NULL,role VARCHAR(100) NOT NULL,status VARCHAR(16) NOT NULL DEFAULT 'Active',inactiveDate DATE NULL,createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`,
 );
 await query(`CREATE TABLE IF NOT EXISTS employee_report_sends (
  employeeId INT NOT NULL, month CHAR(7) NOT NULL, format VARCHAR(8) NOT NULL, detail VARCHAR(16) NOT NULL,
@@ -22,6 +22,11 @@ const [employeePhone] = await query(
 );
 if (!employeePhone)
   await query("ALTER TABLE employees ADD COLUMN phone VARCHAR(16) NULL UNIQUE");
+const [inactiveDateColumn] = await query(
+  "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='employees' AND COLUMN_NAME='inactiveDate'",
+);
+if (!inactiveDateColumn)
+  await query("ALTER TABLE employees ADD COLUMN inactiveDate DATE NULL");
 const [locationColumn] = await query(
   "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='employees' AND COLUMN_NAME='locationTrackingEnabled'",
 );

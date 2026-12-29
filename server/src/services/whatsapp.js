@@ -1,11 +1,16 @@
-import { createGroupMessages } from "./group-messages.js";
+import { createGroupMessages, saveGroupMessage } from "./group-messages.js";
 import { collectLeaveRequest } from "./leave.js";
 import { createHash } from "node:crypto";
+import { withoutMentions } from "../../../shared/message-text.js";
 import { z } from "zod";
 import { calculate, resolveRules } from "./rules.js";
-import { chateryRequest, ensureChatery } from "../integrations/chatery.js";
+import {
+  connectorRequest,
+  ensureConnector,
+} from "../integrations/connector.js";
 import {
   dayBounds,
+  isAttendanceCandidate,
   localMessageTime,
   parseAttendanceMessage,
   senderIdentity,
@@ -102,13 +107,165 @@ export function createWhatsAppService({
   query,
   transaction,
   audit,
-  request = chateryRequest,
+  request = connectorRequest,
   now = Date.now,
 }) {
   let running = false;
   let resetGeneration = 0;
   let lastAttempt = null;
-  const status = { lastSync: null, error: null, syncing: false };
+  let recovering = false;
+  let lastRecoveryAttempt = 0;
+  let lastRoutineRecoveryAttempt = 0;
+  let lastTodayRecoveryAttempt = 0;
+  const status = { lastSync: null, error: null, syncing: false, recovery: null };
+  async function missingOutGaps(cfg) {
+    if (!cfg.enabled || !cfg.groupId) return [];
+    const today = localMessageTime(Math.floor(now() / 1000), cfg.timeZone).date;
+    const date = new Date(today + "T12:00:00Z");
+    date.setUTCDate(date.getUTCDate() - 7);
+    return query(
+      `SELECT e.date,COUNT(DISTINCT e.employeeId) AS missing,MIN(e.timestamp) AS earliest
+       FROM whatsapp_events e
+       WHERE e.sessionId=? AND e.groupId=? AND e.state='applied'
+         AND e.reason='Clock-in recorded.' AND e.date>=? AND e.date<?
+         AND e.employeeId IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM whatsapp_events o
+           WHERE o.sessionId=e.sessionId AND o.groupId=e.groupId
+             AND o.employeeId=e.employeeId AND o.date=e.date
+             AND o.state='applied' AND o.reason='Clock-out recorded.'
+         )
+       GROUP BY e.date ORDER BY e.date`,
+      [cfg.sessionId, cfg.groupId, date.toISOString().slice(0, 10), today],
+    );
+  }
+  async function missingInGaps(cfg) {
+    if (!cfg.enabled || !cfg.groupId) return [];
+    const today = localMessageTime(Math.floor(now() / 1000), cfg.timeZone).date;
+    const date = new Date(today + "T12:00:00Z");
+    date.setUTCDate(date.getUTCDate() - 7);
+    return query(
+      `SELECT e.date,COUNT(DISTINCT e.employeeId) AS missing,MIN(e.timestamp) AS earliest
+       FROM whatsapp_events e
+       WHERE e.sessionId=? AND e.groupId=? AND e.date>=? AND e.date<?
+         AND ((e.state='review' AND e.reason=?) OR
+           (e.state='applied' AND e.reason='Clock-out recorded.' AND NOT EXISTS (
+             SELECT 1 FROM whatsapp_events i WHERE i.sessionId=e.sessionId
+               AND i.groupId=e.groupId AND i.employeeId=e.employeeId
+               AND i.date=e.date AND i.state='applied'
+               AND i.reason='Clock-in recorded.'
+           )))
+       GROUP BY e.date ORDER BY e.date`,
+      [cfg.sessionId, cfg.groupId,
+        date.toISOString().slice(0, 10), today,
+        "Clock-out arrived without a clock-in. Import or enter clock-in first.",
+      ],
+    );
+  }
+  async function attendanceGaps(cfg) {
+    return [
+      ...(await missingOutGaps(cfg)).map((gap) => ({ ...gap, direction: "OUT" })),
+      ...(await missingInGaps(cfg)).map((gap) => ({ ...gap, direction: "IN" })),
+    ];
+  }
+  async function recoverMissingOut() {
+    if (recovering || running || now() - lastRecoveryAttempt < 30 * 60000) return;
+    recovering = true;
+    lastRecoveryAttempt = now();
+    try {
+      const cfg = await config();
+      if (!cfg.enabled || !cfg.groupId) {
+        status.recovery = null;
+        return;
+      }
+      const gaps = await attendanceGaps(cfg);
+      const routineDue = now() - lastRoutineRecoveryAttempt >= 6 * 3600000;
+      const todayDue = now() - lastTodayRecoveryAttempt >= 30 * 60000;
+      if (gaps.length === 0 && !routineDue && !todayDue) {
+        status.recovery = null;
+        return;
+      }
+      if (cfg.syncProgress || cfg.resumeFromCache) {
+        status.recovery = { gaps, state: "waiting for current scan" };
+        return;
+      }
+      if (request === connectorRequest) await ensureConnector();
+      let pending = false;
+      const [lastGroupMessage] = await query(
+        `SELECT MAX(timestamp) AS latest FROM whatsapp_group_messages
+         WHERE sessionId=? AND groupId=?`,
+        [cfg.sessionId, cfg.groupId],
+      );
+      const latestGroupTimestamp = Number(lastGroupMessage?.latest || cfg.since || 0);
+      if (routineDue &&
+          (Math.floor(now() / 1000) - latestGroupTimestamp >= 3 * 3600 ||
+            gaps.length > 0)) {
+        try {
+          // Older-message pagination cannot repair a gap after the newest
+          // saved message. Ask the linked phone for its newest conversations.
+          await request(`/sessions/${encodeURIComponent(cfg.sessionId)}/recover-recent`, {
+            conversationCount: 100,
+            messagesPerConversation: 100,
+          });
+          pending = true;
+        } catch (error) {
+          // A remote connector may not support the newer request yet. Keep
+          // the existing per-day recovery path available in that case.
+          console.error("Recent WhatsApp recovery:", error.message);
+        }
+      }
+      const today = localMessageTime(Math.floor(now() / 1000), cfg.timeZone).date;
+      // Check completed days even when every message from a day is missing:
+      // no attendance event then exists to identify a gap.
+      const recentDates = [];
+      for (let offset = 1; offset <= 3; offset++) {
+        const date = new Date(today + "T12:00:00Z");
+        date.setUTCDate(date.getUTCDate() - offset);
+        recentDates.push(date.toISOString().slice(0, 10));
+      }
+      const dates = [...new Map([
+        ...gaps.map((gap) => [String(gap.date).slice(0, 10), gap]),
+        ...(todayDue ? [[today, { date: today }]] : []),
+        ...(routineDue ? recentDates.map((date) => [date, { date }]) : []),
+      ]).values()];
+      for (const gap of dates) {
+        const end = dayBounds(String(gap.date).slice(0, 10), cfg.timeZone)[1];
+        const [savedAnchor] = await query(
+          `SELECT JSON_UNQUOTE(JSON_EXTRACT(message,'$.id')) AS messageId
+           FROM whatsapp_group_messages WHERE sessionId=? AND groupId=?
+             AND timestamp>=? ORDER BY timestamp,id LIMIT 1`,
+          [cfg.sessionId, cfg.groupId, end],
+        );
+        const [eventAnchor] = savedAnchor ? [] : await query(
+          `SELECT messageId FROM whatsapp_events
+           WHERE sessionId=? AND groupId=? AND timestamp>=?
+           ORDER BY timestamp,messageId LIMIT 1`,
+          [cfg.sessionId, cfg.groupId, end],
+        );
+        const data = await request("/chats/messages", {
+          sessionId: cfg.sessionId,
+          chatId: cfg.groupId,
+          cursor: savedAnchor?.messageId || eventAnchor?.messageId || null,
+          limit: 50,
+          recoverHistory: true,
+        });
+        pending ||= Boolean(data.historyPending);
+      }
+      if (routineDue) lastRoutineRecoveryAttempt = now();
+      if (todayDue) lastTodayRecoveryAttempt = now();
+      status.recovery = {
+        gaps,
+        state: pending ? "waiting for phone history" : "checking recovered messages",
+        checkedAt: new Date(now()).toISOString(),
+      };
+      // The normal poll still owns import, ordering, matching and approval.
+      lastAttempt = null;
+    } catch (error) {
+      status.recovery = { state: "recovery error", error: error.message };
+    } finally {
+      recovering = false;
+    }
+  }
   async function config() {
     const [row] = await query("SELECT config FROM whatsapp_config WHERE id=1");
     let stored = parse(row.config);
@@ -198,7 +355,14 @@ export function createWhatsAppService({
           cfg.timeZone,
           cfg,
         );
-      if (!parsed && !previous && !isEdited && !reviewOnly) return;
+      if (
+        !parsed &&
+        !previous &&
+        !isEdited &&
+        !reviewOnly &&
+        !isAttendanceCandidate(message.content)
+      )
+        return;
       if (changed) {
         await c.execute(
           "UPDATE whatsapp_events SET previousText=text,text=?,isEdited=1,correction=NULL,state='review',clearedAt=NULL WHERE id=?",
@@ -355,19 +519,65 @@ export function createWhatsAppService({
       ).date;
       const yesterday = new Date(today + "T12:00:00Z");
       yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-      // Automatic sync retries reviews too; only the explicit approval route
-      // may bypass the date window. Use the resolved attendance date for OUT.
+      const recentAutoStart = new Date(today + "T12:00:00Z");
+      recentAutoStart.setUTCDate(recentAutoStart.getUTCDate() - 3);
+      const recoveryLimit = new Date(today + "T12:00:00Z");
+      recoveryLimit.setUTCDate(recoveryLimit.getUTCDate() - 7);
+      const [generatedRows] =
+        parsed.action === "out" && rows.length && rows[0].outTime
+          ? await c.execute(
+              "SELECT employeeId FROM auto_clockouts WHERE employeeId=? AND date=?",
+              [employee.id, date],
+            )
+          : [[]];
+      const replacingGeneratedOut =
+        parsed.action === "out" && generatedRows.length > 0;
+      const missingInReason =
+        "Clock-out arrived without a clock-in. Import or enter clock-in first.";
+      const [waitingOut] =
+        parsed.action === "in" && date >= recoveryLimit.toISOString().slice(0, 10)
+          ? await c.execute(
+              `SELECT id FROM whatsapp_events WHERE sessionId=? AND groupId=?
+               AND employeeId=? AND date=? AND
+               ((state='review' AND reason=?) OR
+                (state='applied' AND reason='Clock-out recorded.')) LIMIT 1`,
+              [sessionId, message.chatId, employee.id, date, missingInReason],
+            )
+          : [[]];
+      const recoveringMissingIn = waitingOut.length > 0;
+      const recoveringWaitingOut =
+        parsed.action === "out" && previous?.reason === missingInReason &&
+        date >= recoveryLimit.toISOString().slice(0, 10);
+      // Late phone history can arrive several days after a disconnect.
+      // Fill missing times within three days, but preserve manual entries
+      // and never use automatic overwrite for older dates.
       if (
         !manualApproval &&
-        (date < yesterday.toISOString().slice(0, 10) || date > today)
+        (date > today ||
+          (date < recentAutoStart.toISOString().slice(0, 10) &&
+            !((replacingGeneratedOut || recoveringMissingIn || recoveringWaitingOut) &&
+              date >= recoveryLimit.toISOString().slice(0, 10))))
       )
         return finish(
           "review",
-          "Automatic approval only applies to today and yesterday. Approve this date manually.",
+          "Automatic approval applies to the last three days, or a recent verified recovery. Approve this date manually.",
           employee.id,
           date,
         );
       const old = rows[0];
+      if (
+        !manualApproval &&
+        date < yesterday.toISOString().slice(0, 10) &&
+        old &&
+        ((parsed.action === "in" && old.inTime) ||
+          (parsed.action === "out" && old.outTime && !replacingGeneratedOut))
+      )
+        return finish(
+          "review",
+          "A time is already recorded for this older date; review it before replacing.",
+          employee.id,
+          date,
+        );
       let automaticAbsence = false;
       if (
         old?.mode === "manual" &&
@@ -389,7 +599,7 @@ export function createWhatsAppService({
         );
         if (
           (!owned.length || owned[0].snapshotHash !== hash(old)) &&
-          !overwrite &&
+          (!overwrite || (!manualApproval && date < yesterday.toISOString().slice(0, 10))) &&
           !automaticAbsence
         )
           return finish(
@@ -399,7 +609,7 @@ export function createWhatsAppService({
             date,
           );
         const existing = parsed.action === "in" ? old.inTime : old.outTime;
-        if (existing && !overwrite)
+        if (existing && !overwrite && !replacingGeneratedOut)
           return finish(
             existing === parsed.time ? "ignored" : "review",
             existing === parsed.time
@@ -425,7 +635,12 @@ export function createWhatsAppService({
         overnight,
         notes: automaticAbsence
           ? "Auto from WA; absence replaced."
-          : old?.notes || "Auto from WA",
+          : replacingGeneratedOut
+            ? String(old.notes || "")
+                .split("\n")
+                .filter((line) => line !== "!! Auto Out time Added")
+                .join("\n") || "Auto from WA"
+            : old?.notes || "Auto from WA",
       };
       const [settings] = await c.execute(
         "SELECT rules FROM settings WHERE id=1",
@@ -455,6 +670,11 @@ export function createWhatsAppService({
           JSON.stringify(rules),
         ],
       );
+      if (replacingGeneratedOut)
+        await c.execute(
+          "DELETE FROM auto_clockouts WHERE employeeId=? AND date=?",
+          [employee.id, date],
+        );
       const [after] = await c.execute(
         "SELECT * FROM attendance WHERE employeeId=? AND date=?",
         [employee.id, date],
@@ -508,7 +728,7 @@ export function createWhatsAppService({
     if (row.senderId === "unresolved" && !correction) {
       // Retry must refresh the original message, not manufacture a LID from
       // the literal string 'unresolved'. Bound network work and detect loops.
-      if (request === chateryRequest) await ensureChatery();
+      if (request === connectorRequest) await ensureConnector();
       let cursor = null;
       const cursors = new Set();
       for (let page = 0; page < 20; page++) {
@@ -519,14 +739,17 @@ export function createWhatsAppService({
           cursor,
         });
         if (!Array.isArray(data.messages))
-          throw fail("Chatery returned an invalid message list.", 502);
+          throw fail(
+            "WhatsApp connector returned an invalid message list.",
+            502,
+          );
         message = data.messages.find(
           (m) => m.id === row.messageId && m.chatId === row.groupId,
         );
         if (message || !data.hasMore) break;
         if (!data.cursor || cursors.has(data.cursor))
           throw fail(
-            "Chatery message pagination stalled. Try syncing again.",
+            "WhatsApp message pagination stalled. Try syncing again.",
             502,
           );
         cursor = data.cursor;
@@ -566,6 +789,40 @@ export function createWhatsAppService({
       }
     );
   }
+  async function retryDay(date, action) {
+    const cfg = await config();
+    if (!cfg.enabled || !cfg.groupId)
+      throw fail("Enable the WhatsApp attendance group before retrying.", 409);
+    const [start, end] = dayBounds(date, cfg.timeZone || "UTC");
+    const rows = await query(
+      `SELECT id,text,isEdited,correction FROM whatsapp_events
+       WHERE sessionId=? AND groupId=? AND clearedAt IS NULL AND state='review'
+       AND timestamp>=? AND timestamp<? ORDER BY timestamp ASC,id ASC`,
+      [cfg.sessionId, cfg.groupId, start, end],
+    );
+    const result = { matched: 0, applied: 0, review: 0, skipped: 0, errors: 0 };
+    for (const row of rows) {
+      const prefix = withoutMentions(String(row.text || ""))
+        .trim()
+        .match(/^(?:(?:clock|check)[ -]?)?(in|out)(?:\s*time)?\b/i);
+      if (prefix?.[1]?.toLowerCase() !== action) continue;
+      result.matched++;
+      // Edited and manually corrected messages require individual review.
+      if (row.isEdited || row.correction) {
+        result.skipped++;
+        continue;
+      }
+      try {
+        const outcome = await retryEvent(row.id, false, null, row.text);
+        if (outcome.state === "applied") result.applied++;
+        else result.review++;
+      } catch {
+        // One unavailable sender or stale message must not block the day.
+        result.errors++;
+      }
+    }
+    return result;
+  }
   async function clearStuckSync() {
     await transaction(async (c) => {
       await c.execute("SELECT id FROM settings WHERE id=1 FOR UPDATE");
@@ -575,8 +832,8 @@ export function createWhatsAppService({
       const cfg = parse(rows[0].config);
       cfg.revision = Math.max(now(), (cfg.revision || 0) + 1);
       cfg.syncProgress = null;
-      // Keep queued messages and checkpoints. Wait for an explicit Sync, then
-      // scan cached messages from the newest page without requesting phone history.
+      // Keep queued messages and checkpoints. The next automatic scan resumes
+      // from cache without requesting phone history first.
       cfg.resumeFromCache = true;
       await c.execute("UPDATE whatsapp_config SET config=? WHERE id=1", [
         JSON.stringify(cfg),
@@ -590,11 +847,12 @@ export function createWhatsAppService({
     if (running) return;
     running = true;
     const generation = resetGeneration;
+    let fetchCursor = null;
+    let fetchSource = null;
     status.syncing = true;
     try {
       const cfg = await config();
       if (!cfg.enabled && !cfg.leaveEnabled) return;
-      if (automatic && cfg.resumeFromCache) return;
       if (
         automatic &&
         lastAttempt !== null &&
@@ -609,9 +867,9 @@ export function createWhatsAppService({
       )
         return;
       lastAttempt = now();
-      if (request === chateryRequest) await ensureChatery();
+      if (request === connectorRequest) await ensureConnector();
       const revision = cfg.revision || 0;
-      // Queue pages durably before applying them oldest-first. Chatery pages
+      // Queue pages durably before applying them oldest-first. Connector pages
       // newest-first, so applying a page immediately could import OUT before IN.
       const fullScan =
         !cfg.lastHistoryScan || now() / 1000 - cfg.lastHistoryScan >= 86400;
@@ -630,11 +888,13 @@ export function createWhatsAppService({
         Math.floor(now() / 1000),
         cfg.timeZone,
       ).date;
-      const yesterday = new Date(today + "T12:00:00Z");
-      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-      const oldestAutomaticDate = yesterday.toISOString().slice(0, 10);
-      // Reconnection can deliver yesterday's messages after today's checkpoint
-      // advances. Always scan the whole local yesterday, not only 24 hours back.
+      const recentStart = new Date(today + "T12:00:00Z");
+      recentStart.setUTCDate(recentStart.getUTCDate() - 3);
+      const oldestAutomaticDate = recentStart.toISOString().slice(0, 10);
+      const recoveryStart = new Date(today + "T12:00:00Z");
+      recoveryStart.setUTCDate(recoveryStart.getUTCDate() - 7);
+      // Reconnection can deliver older messages after today's checkpoint
+      // advances. Always rescan the last three complete local days.
       // Also widen saved fetch progress from older versions; keep date selections
       // and the group's original import boundary intact.
       if (!progress.dates && progress.phase === "fetch") {
@@ -649,6 +909,21 @@ export function createWhatsAppService({
       // Revisit the earlier IN even when the OUT was imported on a previous
       // scan. Keep the wider cutoff in persisted progress across page limits.
       if (cfg.enabled && !progress.dates && progress.phase === "fetch") {
+        const gaps = await missingOutGaps(cfg);
+        if (gaps.length)
+          progress.cutoff = Math.max(
+            cfg.since || 0,
+            Math.min(progress.cutoff, Number(gaps[0].earliest) - 86400),
+          );
+        const missingIn = await missingInGaps(cfg);
+        if (missingIn.length)
+          progress.cutoff = Math.max(
+            cfg.since || 0,
+            Math.min(
+              progress.cutoff,
+              dayBounds(String(missingIn[0].date).slice(0, 10), cfg.timeZone)[0] - 86400,
+            ),
+          );
         const waiting = await query(
           `SELECT MIN(timestamp) AS earliest FROM whatsapp_events
            WHERE sessionId=? AND groupId=? AND state='review' AND reason=?
@@ -657,7 +932,7 @@ export function createWhatsAppService({
             cfg.sessionId,
             cfg.groupId,
             "Clock-out arrived without a clock-in. Import or enter clock-in first.",
-            oldestAutomaticDate,
+            recoveryStart.toISOString().slice(0, 10),
             today,
           ],
         );
@@ -700,10 +975,89 @@ export function createWhatsAppService({
         )
           return;
       }
+      // A widened recovery scan may take many polls to reach its old cutoff.
+      // Import the newest cached messages first so recent attendance
+      // does not wait behind that scan. The normal scan still catches older
+      // messages and retries OUT entries whose IN arrived later.
+      if (cfg.enabled && !progress.dates) {
+        const dayStart = dayBounds(oldestAutomaticDate, cfg.timeZone)[0];
+        const cutoff = Math.max(cfg.since || 0, dayStart);
+        const recentMessages = [];
+        let recentCursor = null;
+        const seenCursors = new Set();
+        // The configured batch size limits durable history work, not how far
+        // ordinary chat can push an attendance message down the recent cache.
+        const recentPageLimit = 20;
+        for (let page = 0; page < recentPageLimit; page++) {
+          const recent = await request("/chats/messages", {
+            sessionId: cfg.sessionId,
+            chatId: cfg.groupId,
+            limit: 50,
+            cursor: recentCursor,
+            recoverHistory: false,
+          });
+          if (!Array.isArray(recent.messages) || recent.messages.length > 50)
+            throw new Error("WhatsApp connector returned an invalid message list.");
+          recentMessages.push(...recent.messages);
+          if (
+            !recent.hasMore ||
+            recent.messages.some((m) => Number(m.timestamp) < cutoff)
+          )
+            break;
+          if (!recent.cursor || seenCursors.has(recent.cursor))
+            throw new Error("Recent WhatsApp message pagination stalled.");
+          // The durable history scan below continues past this quick pass.
+          if (page === recentPageLimit - 1) break;
+          seenCursors.add(recent.cursor);
+          recentCursor = recent.cursor;
+        }
+        const fresh = recentMessages
+          .filter(
+            (m) =>
+              m.id &&
+              m.chatId === cfg.groupId &&
+              m.isGroup &&
+              Number.isSafeInteger(Number(m.timestamp)) &&
+              Number(m.timestamp) >= cutoff &&
+              Number(m.timestamp) <= now() / 1000 + 300,
+          )
+          .sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
+        if (fresh.length) {
+          if (
+            !(await update(async (c) => {
+              for (const m of fresh) {
+                await saveGroupMessage(c, cfg, m);
+                if (
+                  m.type === "text" &&
+                  typeof m.content === "string" &&
+                  m.content.length <= 2000
+                )
+                  await collectLeaveRequest(c, m, cfg);
+              }
+            }))
+          )
+            return;
+          for (const m of fresh)
+            if (
+              m.type === "text" &&
+              typeof m.content === "string" &&
+              (m.isEdited || isAttendanceCandidate(m.content))
+            )
+              await ingest(
+                m,
+                cfg.sessionId,
+                cfg.autoApprove,
+                cfg.autoOverwrite,
+                revision,
+              );
+        }
+      }
       let fetched = 0;
       const cursors = new Set([progress.cursor]);
       while (progress.phase === "fetch" && fetched < cfg.messagesPerSync) {
         const limit = Math.min(100, cfg.messagesPerSync - fetched);
+        fetchCursor = progress.cursor;
+        fetchSource = { sessionId: cfg.sessionId, groupId: cfg.groupId };
         const data = await request("/chats/messages", {
           sessionId: cfg.sessionId,
           chatId: cfg.groupId,
@@ -712,21 +1066,18 @@ export function createWhatsAppService({
           recoverHistory: progress.recoverHistory ?? !automatic,
         });
         if (!Array.isArray(data.messages) || data.messages.length > limit)
-          throw new Error("Chatery returned an invalid message list.");
-        if (data.historyPending) {
-          // Keep the exact cursor and manual recovery intent so the background
-          // worker resumes this request after the phone responds.
-          progress.waitingForHistory = true;
-          progress.recoverHistory = true;
-          if (
-            !(await update(async (_c, latest) => {
-              latest.syncProgress = progress;
-            }))
-          )
-            return;
           throw new Error(
-            "WhatsApp history recovery is pending. It will retry automatically; the scan has not advanced.",
+            "WhatsApp connector returned an invalid message list.",
           );
+        if (data.historyPending) {
+          // The phone may answer later. Its response enters the connector's
+          // cache and a later poll will import it. Do not let that request
+          // block messages already available in this cached page.
+          progress.recoverHistory = false;
+          status.recovery = {
+            state: "waiting for phone history",
+            checkedAt: new Date(now()).toISOString(),
+          };
         }
         progress.waitingForHistory = false;
         const scannedCount = data.scannedCount ?? data.messages.length;
@@ -735,7 +1086,9 @@ export function createWhatsAppService({
           scannedCount < data.messages.length ||
           scannedCount > limit
         )
-          throw new Error("Chatery returned an invalid message count.");
+          throw new Error(
+            "WhatsApp connector returned an invalid message count.",
+          );
         // Decide the boundary before discarding older messages on this page.
         // Looking behind recent OUTs also covers an overnight IN; normal
         // employee matching, deduplication and approval still happen in ingest.
@@ -780,7 +1133,7 @@ export function createWhatsAppService({
           (!scannedCount || !data.cursor || cursors.has(data.cursor))
         )
           throw new Error(
-            "Chatery message pagination stalled. Saved sync progress is preserved; try syncing again.",
+            "WhatsApp message pagination stalled. Saved sync progress is preserved; try syncing again.",
           );
         const next = {
           ...progress,
@@ -794,9 +1147,6 @@ export function createWhatsAppService({
               !m.id ||
               m.chatId !== cfg.groupId ||
               !m.isGroup ||
-              m.type !== "text" ||
-              typeof m.content !== "string" ||
-              m.content.length > 2000 ||
               !Number.isSafeInteger(Number(m.timestamp)) ||
               Number(m.timestamp) < progress.cutoff ||
               Number(m.timestamp) > now() / 1000 + 300
@@ -809,6 +1159,13 @@ export function createWhatsAppService({
               )
             )
               continue;
+            await saveGroupMessage(c, cfg, m);
+            if (
+              m.type !== "text" ||
+              typeof m.content !== "string" ||
+              m.content.length > 2000
+            )
+              continue;
             await collectLeaveRequest(c, m, cfg);
             const id = hash([cfg.sessionId, m.chatId, m.id]);
             const [known] = await c.execute(
@@ -818,6 +1175,7 @@ export function createWhatsAppService({
             if (
               !known.length &&
               !m.isEdited &&
+              !isAttendanceCandidate(m.content) &&
               !parseAttendanceMessage(
                 m.content,
                 Number(m.timestamp),
@@ -932,7 +1290,33 @@ export function createWhatsAppService({
       status.lastSync = new Date(now()).toISOString();
       status.error = null;
     } catch (error) {
-      if (generation === resetGeneration) status.error = error.message;
+      if (
+        generation === resetGeneration &&
+        fetchCursor &&
+        /history cursor is unavailable/i.test(error.message)
+      ) {
+        await transaction(async (c) => {
+          await c.execute("SELECT id FROM settings WHERE id=1 FOR UPDATE");
+          const [rows] = await c.execute(
+            "SELECT config FROM whatsapp_config WHERE id=1",
+          );
+          const latest = parse(rows[0].config);
+          if (
+            latest.sessionId !== fetchSource.sessionId ||
+            latest.groupId !== fetchSource.groupId ||
+            latest.syncProgress?.cursor !== fetchCursor
+          )
+            return;
+          latest.syncProgress.cursor = null;
+          latest.syncProgress.scanned = 0;
+          latest.syncProgress.recoverHistory = false;
+          await c.execute("UPDATE whatsapp_config SET config=? WHERE id=1", [
+            JSON.stringify(latest),
+          ]);
+        });
+        lastAttempt = null;
+        status.error = "WhatsApp cache changed during reconnection. Restarting the saved scan from the newest page.";
+      } else if (generation === resetGeneration) status.error = error.message;
     } finally {
       running = false;
       status.syncing = false;
@@ -944,7 +1328,7 @@ export function createWhatsAppService({
     transaction,
     request,
     ensure: async () => {
-      if (request === chateryRequest) await ensureChatery();
+      if (request === connectorRequest) await ensureConnector();
     },
   });
   async function groupMessages(input = {}) {
@@ -964,7 +1348,7 @@ export function createWhatsAppService({
     // Prefer the current connector message; retained scan history supports review
     // when the connector has since evicted the message.
     let message = await groupInbox.saved(messageId, cfg);
-    if (request === chateryRequest) await ensureChatery();
+    if (request === connectorRequest) await ensureConnector();
     try {
       const latest = await request("/chats/group-messages", {
         sessionId,
@@ -1010,7 +1394,10 @@ export function createWhatsAppService({
     config,
     ingest,
     poll,
+    recoverMissingOut,
+    attendanceGaps,
     retryEvent,
+    retryDay,
     clearStuckSync,
     groupMessages,
     scanGroupMessages,

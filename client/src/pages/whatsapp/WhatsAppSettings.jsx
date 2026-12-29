@@ -1,10 +1,8 @@
-import {
-  localMessageTime,
-  parseAttendanceMessage,
-} from "../../../../server/src/utils/whatsapp-parser.js";
+import { matchedEmployee, reviewSuggestion } from "./review-suggestion.js";
 import { withoutMentions } from "../../../../shared/message-text.js";
 import GroupMessages from "./GroupMessages.jsx";
 import React, { useEffect, useRef, useState } from "react";
+import { TimeInput } from "../../components/common/TimeDisplay.jsx";
 export default function WhatsAppSettings({ api, employees, onReload }) {
   const [state, setState] = useState(null),
     [draft, setDraft] = useState(null),
@@ -143,23 +141,25 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
         setSelectedDays([]);
       });
   }
+  async function retryDay(date, direction) {
+    await action(async () => {
+      const result = await api("/whatsapp/retry-day", {
+        date,
+        action: direction,
+      });
+      setNotice(
+        `${date} ${direction.toUpperCase()}: ${result.applied} applied, ${result.review} still need review, ${result.skipped} skipped (edited or corrected), ${result.errors} errors. ${result.matched} matched.`,
+      );
+    });
+  }
   function editEvent(event) {
-    const parsed = parseAttendanceMessage(
-      event.text,
-      Number(event.timestamp),
-      zone,
-      state.config,
-    );
     const saved =
       typeof event.correction === "string"
         ? JSON.parse(event.correction)
         : event.correction;
     setEditing({
       id: event.id,
-      employeeId: event.employeeId || "",
-      date: event.date || localMessageTime(Number(event.timestamp), zone).date,
-      action: parsed?.action || "in",
-      time: parsed?.time || "",
+      ...reviewSuggestion(event, employees, state.links, zone, state.config),
       ...saved,
       expectedText: event.text,
       overwrite: false,
@@ -168,7 +168,9 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
   const renderEvent = (event) => (
     <tr key={event.id}>
       <td>
-        {event.senderName || "Unknown sender"}
+        {matchedEmployee(event, employees, state.links)?.name ||
+          event.senderName ||
+          "Unknown sender"}
         <br />
         <small>{event.senderId}</small>
       </td>
@@ -359,9 +361,8 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
               </label>
               <label>
                 Time
-                <input
+                <TimeInput
                   required
-                  type="time"
                   value={editing.time}
                   onChange={(e) =>
                     setEditing({ ...editing, time: e.target.value })
@@ -406,7 +407,41 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
         {state.connection.isConnected ? "Connected" : "Disconnected"} ·{" "}
         <strong>Import:</strong> {state.config.enabled ? "Enabled" : "Paused"}
       </p>
+      {state.source?.stale && (
+        <p role="alert" className="error-text">
+          {state.source.lastGroupMessageAt
+            ? `No group messages have reached Dayline since ${new Date(state.source.lastGroupMessageAt * 1000).toLocaleString("en-IN", { timeZone: state.config.timeZone, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}.`
+            : "No group messages have reached Dayline yet."}{" "}
+          Attendance delivery is unverified even while WhatsApp shows Connected.
+        </p>
+      )}
       {state.connectionError && <p role="status">{state.connectionError}</p>}
+      {state.recovery?.gaps?.length > 0 && (
+        <p role="alert" className="error-text">
+          WhatsApp IN/OUT pairs incomplete: {state.recovery.gaps.map((gap) =>
+            `${String(gap.date).slice(0, 10)} ${gap.direction} (${gap.missing} employee${Number(gap.missing) === 1 ? "" : "s"})`
+          ).join(", ")}. Automatic phone-history recovery is {state.recovery.state}.
+        </p>
+      )}
+      {state.recovery?.gaps?.length > 0 &&
+        state.connection.recentRecovery?.requestedAt &&
+        !state.connection.recentRecovery.receivedAt &&
+        Date.now() - Date.parse(state.connection.recentRecovery.requestedAt) > 5 * 60000 && (
+          <p role="alert" className="error-text">
+            The linked phone has not returned a matching reply to the latest history request. Dayline will keep checking WhatsApp automatically.
+          </p>
+        )}
+      {state.recovery?.gaps?.length === 0 &&
+        state.recovery.state === "waiting for phone history" && (
+          <p role="status">
+            Automatic check of yesterday's WhatsApp history is waiting for the linked phone.
+          </p>
+        )}
+      {state.recovery?.error && (
+        <p role="alert" className="error-text">
+          Automatic phone-history recovery: {state.recovery.error}
+        </p>
+      )}
       {state.error && (
         <p role="alert" className="error-text">
           Last import error: {state.error}
@@ -599,7 +634,12 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
           <input
             type="checkbox"
             checked={draft.enabled}
-            onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })}
+            onChange={(e) =>
+              setDraft({
+                ...draft,
+                enabled: e.target.checked,
+              })
+            }
           />{" "}
           Enable automatic attendance
         </label>
@@ -652,8 +692,7 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
           <div className="form-grid">
             <label>
               Earliest allowed time
-              <input
-                type="time"
+              <TimeInput
                 required
                 value={draft.attendanceWindowStart ?? "09:00"}
                 onChange={(e) =>
@@ -663,8 +702,7 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
             </label>
             <label>
               Latest allowed time
-              <input
-                type="time"
+              <TimeInput
                 required
                 value={draft.attendanceWindowEnd ?? "20:00"}
                 onChange={(e) =>
@@ -761,6 +799,8 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
         <GroupMessages
           key={state.config.sessionId + ":" + state.config.groupId}
           api={api}
+          employees={employees}
+          links={state.links}
           zone={zone}
           onSelected={async (event) => {
             await load();
@@ -880,6 +920,8 @@ export default function WhatsAppSettings({ api, employees, onReload }) {
                   )
                 }
                 onSync={() => syncMessages({ dates: [day.date] })}
+                onRetryIn={() => retryDay(day.date, "in")}
+                onRetryOut={() => retryDay(day.date, "out")}
                 onClear={() => clearDays([day.date])}
               />
             </div>
@@ -902,6 +944,8 @@ function MessageDay({
   busy,
   onSelect,
   onSync,
+  onRetryIn,
+  onRetryOut,
   onClear,
 }) {
   const [open, setOpen] = useState(day.date === today);
@@ -1001,6 +1045,36 @@ function MessageDay({
           </small>
         </span>
         <span className="whatsapp-day-buttons">
+          {!history && (
+            <>
+              <button
+                type="button"
+                className="button"
+                aria-label={`Retry all IN times for ${day.date}`}
+                disabled={busy || !state.config.enabled}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onRetryIn();
+                }}
+              >
+                Retry all IN
+              </button>
+              <button
+                type="button"
+                className="button"
+                aria-label={`Retry all OUT times for ${day.date}`}
+                disabled={busy || !state.config.enabled}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onRetryOut();
+                }}
+              >
+                Retry all OUT
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="button"

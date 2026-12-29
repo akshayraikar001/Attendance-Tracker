@@ -1,11 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createWhatsAppWorker } from "../src/services/whatsapp-worker.js";
 import {
   dayBounds,
+  isAttendanceCandidate,
   parseAttendanceMessage,
   senderIdentity,
 } from "../src/utils/whatsapp-parser.js";
 const at = Date.parse("2026-10-05T04:00:00Z") / 1000;
+test("automatic WhatsApp recovery runs after each scan finishes", async () => {
+  let finishScan;
+  const order = [];
+  const worker = createWhatsAppWorker({
+    poll: () => {
+      order.push("scan started");
+      return new Promise((resolve) => { finishScan = resolve; });
+    },
+    recoverMissingOut: () => { order.push("recovery started"); },
+  });
+  const first = worker();
+  await worker();
+  assert.deepEqual(order, ["scan started"]);
+  finishScan();
+  await first;
+  assert.deepEqual(order, ["scan started", "recovery started"]);
+  const third = worker();
+  finishScan();
+  await third;
+  assert.deepEqual(order.slice(-2), ["scan started", "recovery started"]);
+});
 test("WhatsApp IN/OUT uses selected timezone and explicit clock values", () => {
   assert.deepEqual(parseAttendanceMessage("IN", at, "Asia/Kolkata"), {
     action: "in",
@@ -33,6 +56,16 @@ test("WhatsApp IN/OUT uses selected timezone and explicit clock values", () => {
     "00:00",
   );
 });
+test("A dated WhatsApp resend applies to the stated recent day", () => {
+  const sent = Date.parse("2026-12-27T08:00:00Z") / 1000;
+  assert.deepEqual(
+    parseAttendanceMessage("OUT 18:30 2026-12-26", sent, "Asia/Kolkata"),
+    { action: "out", date: "2026-12-26", time: "18:30" },
+  );
+  assert.ok(parseAttendanceMessage("OUT 18:30 2026-12-31", sent, "Asia/Kolkata").reason);
+  assert.ok(parseAttendanceMessage("OUT 18:30 2026-12-01", sent, "Asia/Kolkata").reason);
+  assert.ok(parseAttendanceMessage("OUT 18:30 2026-12-32", sent, "Asia/Kolkata").reason);
+});
 test("Unclear times are held for review and unrelated conversation is ignored", () => {
   for (const text of [
     "In 25:00",
@@ -47,6 +80,39 @@ test("Unclear times are held for review and unrelated conversation is ignored", 
     null,
   );
   assert.equal(parseAttendanceMessage("Out 6:30", at, "UTC").time, "18:30");
+});
+test("Mistyped clock messages remain review candidates without being parsed as attendance", () => {
+  for (const value of [
+    "Our time 7:05",
+    "ot 7:05",
+    "outt time 6:30",
+    "Clock our 7:00",
+  ])
+    assert.equal(isAttendanceCandidate(value), true, value);
+  assert.equal(
+    parseAttendanceMessage("Our time 7:05", at, "Asia/Kolkata"),
+    null,
+  );
+  for (const value of [
+    "Good morning",
+    "Please check in later",
+    "our meeting is at 7",
+    "Our time 😂",
+  ])
+    assert.equal(isAttendanceCandidate(value), false, value);
+});
+test("Clock labels inside conversation are retained for review, not auto-applied", () => {
+  const text = "Reached the site. In time 8:35; please confirm.";
+  assert.equal(isAttendanceCandidate(text), true);
+  assert.equal(parseAttendanceMessage(text, at, "Asia/Kolkata"), null);
+});
+test("Unambiguous times outside office hours and nearby early/late times are accepted", () => {
+  const morning = Date.parse("2026-10-05T03:15:00Z") / 1000;
+  const evening = Date.parse("2026-10-05T15:15:00Z") / 1000;
+  assert.equal(parseAttendanceMessage("IN 8:40", morning, "Asia/Kolkata").time, "08:40");
+  assert.equal(parseAttendanceMessage("OUT 8:40", evening, "Asia/Kolkata").time, "20:40");
+  assert.equal(parseAttendanceMessage("OUT 21:25", evening, "Asia/Kolkata").time, "21:25");
+  assert.equal(parseAttendanceMessage("IN 07:15 AM", morning, "Asia/Kolkata").time, "07:15");
 });
 test("Invalid minutes remain invalid before office-hour conversion for IN and OUT", () => {
   for (const action of ["In time", "out Time"])
@@ -105,7 +171,7 @@ test("Joined In/Out time labels accept case and spacing variations without match
       },
       text,
     );
-  for (const text of ["Intime 9:99", "Outtime 8:30", "Intime tomorrow"])
+  for (const text of ["Intime 9:99", "Intime tomorrow"])
     assert.ok(parseAttendanceMessage(text, at, "Asia/Kolkata").reason, text);
   for (const text of [
     "Intimely response",
@@ -150,7 +216,6 @@ test("IN and OUT accept spaced dots/colons and mixed case without weakening vali
       "9. 60",
       "10 . 99",
       "25. 00",
-      "8. 01",
       "9..40",
       "9.4",
       "9. 40 later",
@@ -234,7 +299,6 @@ test("hour-only IN/OUT and mentions retain office-time interpretation", () => {
     );
   for (const text of [
     "IN 25",
-    "OUT 21",
     "IN 9.4",
     "IN 10 people",
     "IN 10 or 11",
@@ -277,10 +341,10 @@ test("WhatsApp calendar boundaries include entire yesterday across daylight savi
   }
 });
 
-test("WhatsApp time window is configurable with backwards-compatible defaults", () => {
+test("WhatsApp time window guides ambiguous shorthand without rejecting 24-hour clocks", () => {
   const parse = (text, config) =>
     parseAttendanceMessage(text, at, "UTC", config);
-  assert.ok(parse("OUT 20:01").reason);
+  assert.equal(parse("OUT 20:01").time, "20:01");
   assert.equal(parse("OUT 20:00").time, "20:00");
   const config = {
     attendanceWindowStart: "00:30",
@@ -288,8 +352,8 @@ test("WhatsApp time window is configurable with backwards-compatible defaults", 
   };
   assert.equal(parse("OUT 21:30", config).time, "21:30");
   assert.equal(parse("IN 00:30", config).time, "00:30");
-  assert.ok(parse("OUT 22:01", config).reason);
-  assert.ok(parse("IN 00:29", config).reason);
+  assert.equal(parse("OUT 22:01", config).time, "22:01");
+  assert.equal(parse("IN 00:29", config).time, "00:29");
   assert.equal(
     parse("OUT 23:00", { attendanceWindowEnabled: false }).time,
     "23:00",

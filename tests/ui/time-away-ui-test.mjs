@@ -75,14 +75,17 @@ try {
   await screen.findByText("No time away recorded for this day.");
   fireEvent.click(screen.getByRole("button", { name: "Today", exact: true }));
   fireEvent.click(await screen.findByRole("button", { name: "Record return" }));
-  fireEvent.change(screen.getByLabelText("Return (leave blank while away)"), {
-    target: { value: date + "T13:15" },
+  fireEvent.change(screen.getByLabelText("returnedAt date"), {
+    target: { value: date },
+  });
+  fireEvent.change(screen.getByLabelText("returnedAt time"), {
+    target: { value: "13:15" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save interval" }));
   await screen.findByText("Time away saved. Attendance hours are unchanged.");
   await waitFor(() => assert.ok(screen.getAllByText("1h 15m").length >= 2));
   fireEvent.click(screen.getByRole("button", { name: "Record time away" }));
-  assert.equal(screen.getByLabelText("Departure").value.slice(0, 10), date);
+  assert.equal(screen.getByLabelText("departedAt date").value, date);
   assert.ok(calls.every((url) => !url.includes("/attendance")));
   console.log(
     "PASS: daily filtering, navigation, record return, daily totals, selected-day defaults, and no attendance writes.",

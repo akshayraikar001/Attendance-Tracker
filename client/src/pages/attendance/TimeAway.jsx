@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import api from "../../services/api.js";
 import DateNavigator from "../../components/common/DateNavigator.jsx";
+import { TimeInput } from "../../components/common/TimeDisplay.jsx";
 import { today } from "../../utils/display.js";
 const minutesAway = (row) =>
   row.returnedAt
@@ -12,6 +13,18 @@ const minutesAway = (row) =>
     : 0;
 const duration = (minutes) => `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 const fieldTime = (value) => value?.replace(" ", "T").slice(0, 16) || "";
+function DateTimeInput({ name, value, required = false, minDate }) {
+  const initial = fieldTime(value);
+  const [day, setDay] = useState(initial.slice(0, 10));
+  const [time, setTime] = useState(initial.slice(11, 16));
+  return (
+    <span className="date-time-clock-input">
+      <input type="date" aria-label={`${name} date`} required={required} min={minDate} value={day} onChange={(e) => setDay(e.target.value)} />
+      <TimeInput aria-label={`${name} time`} required={required || Boolean(day)} value={time} onChange={(e) => setTime(e.target.value)} />
+      <input type="hidden" name={name} value={day && time ? `${day}T${time}` : ""} />
+    </span>
+  );
+}
 export default function TimeAway({ employees = [], readOnly = false }) {
   const [rows, setRows] = useState([]),
     [date, setDate] = useState(today),
@@ -173,21 +186,17 @@ export default function TimeAway({ employees = [], readOnly = false }) {
               </label>
               <label>
                 Departure
-                <input
-                  type="datetime-local"
+                <DateTimeInput
                   name="departedAt"
                   required
-                  min={date + "T00:00"}
-                  max={date + "T23:59"}
-                  defaultValue={fieldTime(edit.departedAt)}
+                  value={edit.departedAt}
                 />
               </label>
               <label>
                 Return (leave blank while away)
-                <input
-                  type="datetime-local"
+                <DateTimeInput
                   name="returnedAt"
-                  defaultValue={fieldTime(edit.returnedAt)}
+                  value={edit.returnedAt}
                 />
               </label>
               <label>

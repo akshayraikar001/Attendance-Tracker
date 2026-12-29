@@ -123,6 +123,14 @@ try {
       role: "Staff",
       status: "Active",
     }));
+    employees.push({
+      id: 5,
+      name: "Automatic absence employee",
+      email: null,
+      department: "Sales",
+      role: "Staff",
+      status: "Active",
+    });
     entries = [
       {
         employeeId: 2,
@@ -142,6 +150,16 @@ try {
         status: "Absent",
         notes: "Manual entry",
       },
+      {
+        employeeId: 5,
+        date: today,
+        mode: "manual",
+        inTime: null,
+        outTime: null,
+        status: "Absent",
+        wasAutoAbsent: 1,
+        notes: "Automatically marked Absent after day end: no attendance was recorded.",
+      },
     ];
     writes = 0;
     failNextSave = false;
@@ -157,10 +175,7 @@ try {
       within(dialog).getByLabelText(name, { exact: true });
     const change = (name, value) =>
       fireEvent.change(field(name), { target: { value } });
-    const display = (h, m = "00") =>
-      format === "24h"
-        ? `${String(h).padStart(2, "0")}:${m}`
-        : `${h % 12 || 12}:${m} ${h >= 12 ? "PM" : "AM"}`;
+    const display = (h, m = "00") => `${String(h).padStart(2, "0")}:${m}`;
     const close = () =>
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Close dialog" }),
@@ -210,19 +225,14 @@ try {
     await save();
     assert.equal(entries.find((e) => e.employeeId === 1).inTime, "10:00");
     assert.equal(entries.find((e) => e.employeeId === 1).outTime, null);
+    assert.equal(entries.find((e) => e.employeeId === 1).status, "In progress");
+    assert.equal(entries.find((e) => e.employeeId === 1).workedMinutes, null);
 
     change("Employee", "2");
     assert.equal(field("In time").value, display(10, "31"));
     assert.equal(field("Out time").value, "");
     assert.equal(field("Notes optional").value, "Imported from WhatsApp");
-    if (format === "12h") {
-      fireEvent.click(
-        within(dialog).getAllByRole("button", { name: "Choose time" })[1],
-      );
-      change("Hour", "7");
-      change("AM or PM", "PM");
-      fireEvent.click(within(dialog).getByRole("button", { name: "Set time" }));
-    } else change("Out time", "19:00");
+    change("Out time", "19:00");
     await save();
     assert.equal(entries.find((e) => e.employeeId === 2).outTime, "19:00");
 
@@ -237,6 +247,17 @@ try {
     change("Out time", display(17));
     await save();
     assert.equal(entries.find((e) => e.employeeId === 3).mode, "time");
+
+    change("Employee", "5");
+    assert.equal(within(dialog).queryByLabelText("Attendance status"), null);
+    assert.equal(field("In time").value, "");
+    assert.equal(field("Notes optional").value, "");
+    change("In time", display(9));
+    change("Out time", display(17));
+    await save();
+    assert.equal(entries.find((e) => e.employeeId === 5).mode, "time");
+    assert.equal(entries.find((e) => e.employeeId === 5).status, "Present");
+    change("Employee", "3");
 
     change("Date", otherDate);
     assert.equal(field("In time").value, display(9));
@@ -314,6 +335,19 @@ try {
     assert.equal(
       employees.find((e) => e.name === "New employee").department,
       "Sales",
+    );
+    fireEvent.click(
+      within(employeeCard).getByRole("button", { name: /Edit employee/ }),
+    );
+    dialog = screen.getByRole("dialog");
+    change("Status", "Inactive");
+    assert.equal(field("Left company on").required, true);
+    change("Left company on", "2026-12-19");
+    fireEvent.submit(dialog.querySelector("form"));
+    await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+    assert.equal(
+      employees.find((e) => e.name === "New employee").inactiveDate,
+      "2026-12-19",
     );
     assert.deepEqual(errors, []);
     console.log(

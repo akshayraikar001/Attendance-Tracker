@@ -50,41 +50,41 @@ export async function ensureChatery() {
   if (starting) return starting;
   starting = (async () => {
     try {
-      await chateryRequest("/sessions");
+      await chateryRequest("/sessions", null, { timeoutMs: 1000 });
       return;
     } catch (error) {
       if (!process.env.CHATERY_MANAGED_PATH) throw error;
     }
-    if (child && child.exitCode === null)
-      throw Object.assign(
-        new Error("Chatery is starting. Try again shortly."),
-        { status: 503 },
-      );
-    const { base } = await settings();
-    const url = new URL(base);
-    if (!["127.0.0.1", "localhost"].includes(url.hostname))
-      throw new Error("Managed Chatery must use a localhost URL");
-    const folder = fileURLToPath(new URL("../../../.local", import.meta.url));
-    await mkdir(folder, { recursive: true });
-    const log = await open(path.join(folder, "chatery.log"), "a", 0o600);
-    try {
-      child = spawn(process.execPath, ["index.js"], {
-        cwd: process.env.CHATERY_MANAGED_PATH,
-        env: { ...process.env, PORT: url.port || "3010" },
-        stdio: ["ignore", log.fd, log.fd],
-        detached: true,
-      });
-      child.on("error", () => {});
-      child.unref();
-    } finally {
-      await log.close();
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      const { base } = await settings();
+      const url = new URL(base);
+      if (!["127.0.0.1", "localhost"].includes(url.hostname))
+        throw new Error("Managed Chatery must use a localhost URL");
+      const folder = fileURLToPath(new URL("../../../.local", import.meta.url));
+      await mkdir(folder, { recursive: true });
+      const log = await open(path.join(folder, "chatery.log"), "a", 0o600);
+      try {
+        child = spawn(process.execPath, ["index.js"], {
+          cwd: process.env.CHATERY_MANAGED_PATH,
+          env: { ...process.env, PORT: url.port || "3010" },
+          stdio: ["ignore", log.fd, log.fd],
+          detached: true,
+        });
+        child.on("error", () => {});
+        child.unref();
+      } finally {
+        await log.close();
+      }
     }
-    for (let i = 0; i < 15; i++) {
+    // A loaded WhatsApp session can take longer than 7.5 seconds to restore.
+    // Keep one startup in flight and wait for its API before reporting failure.
+    for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 500));
       try {
-        await chateryRequest("/sessions");
+        await chateryRequest("/sessions", null, { timeoutMs: 1000 });
         return;
       } catch {}
+      if (child.exitCode !== null || child.signalCode !== null) break;
     }
     throw Object.assign(
       new Error("Chatery could not start. Check its local service log."),
